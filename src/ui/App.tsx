@@ -1,0 +1,599 @@
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
+import type {
+  HideConfirmationToken,
+  LightBoatController,
+  LightBoatState,
+  LocalFontSummary,
+  PreviewRevision,
+} from '../types/contract';
+import { LIGHTBOAT_META } from '../types/contract';
+import { formatError, formatPreferenceBanner } from './copy';
+import type { ViewportMetrics } from './viewport';
+import { ConfirmDialog } from './components/ConfirmDialog';
+import { HidePreviewModal, isHidePreviewModalOpen } from './components/HidePreviewModal';
+import { RecoveryView } from './components/RecoveryView';
+import { FluidityTab } from './tabs/FluidityTab';
+import { ContextTab } from './tabs/ContextTab';
+import { TypographyTab } from './tabs/TypographyTab';
+import { CleanerTab } from './tabs/CleanerTab';
+
+export type LightBoatTabId = 'fluidity' | 'context' | 'typography' | 'cleaner';
+
+export interface AppProps {
+  readonly controller: LightBoatController;
+  readonly viewport: ViewportMetrics;
+  readonly onClose: () => void;
+  readonly shadowRoot: ShadowRoot;
+  readonly registerLayerHandlers?: (handlers: {
+    readonly focusActiveLayer: () => void;
+    readonly handleExternalEscape: () => void;
+    readonly enforceTopmostFocus: (target: Node | null) => void;
+  }) => void;
+}
+
+type ConfirmAction =
+  | null
+  | { readonly kind: 'delete_font'; readonly font: LocalFontSummary }
+  | { readonly kind: 'reset_prefs' }
+  | { readonly kind: 'enter_safe_mode' };
+
+const TABS: readonly { readonly id: LightBoatTabId; readonly full: string; readonly short: string }[] = [
+  { id: 'fluidity', full: '流畅减绘', short: '减绘' },
+  { id: 'context', full: '藏楼整理', short: '藏楼' },
+  { id: 'typography', full: '安心字体', short: '字体' },
+  { id: 'cleaner', full: '存储体检', short: '体检' },
+];
+
+function isElementVisible(el: HTMLElement | null): el is HTMLElement {
+  if (!el || !el.isConnected) return false;
+  if (el.hasAttribute('disabled')) return false;
+  const st = el.ownerDocument.defaultView?.getComputedStyle(el);
+  if (st && (st.display === 'none' || st.visibility === 'hidden')) return false;
+  return true;
+}
+
+function getFocusableElements(root: HTMLElement): HTMLElement[] {
+  const selector = [
+    'button:not([disabled])',
+    'input:not([disabled])',
+    'select:not([disabled])',
+    'textarea:not([disabled])',
+    '[tabindex]:not([tabindex="-1"])',
+  ].join(',');
+  return Array.from(root.querySelectorAll<HTMLElement>(selector)).filter(isElementVisible);
+}
+
+export function App(props: AppProps) {
+  const { controller, viewport, onClose, shadowRoot, registerLayerHandlers } = props;
+
+  const [state, setState] = useState<LightBoatState>(() => controller.getState());
+  const [activeTab, setActiveTab] = useState<LightBoatTabId>('fluidity');
+  const [confirmAction, setConfirmAction] = useState<ConfirmAction>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
+  const [globalNotice, setGlobalNotice] = useState<{
+    readonly tone: 'success' | 'warn' | 'danger';
+    readonly text: string;
+  } | null>(null);
+  const [hiddenInFlightRev, setHiddenInFlightRev] = useState<PreviewRevision | null>(null);
+
+  const shellRef = useRef<HTMLDivElement>(null);
+  const closeBtnRef = useRef<HTMLButtonElement>(null);
+  const tabBtnRefs = useRef<Partial<Record<LightBoatTabId, HTMLButtonElement | null>>>({});
+
+  // 按层记录实际触发元素，取消或被动过期后准确还焦，绝不掉回宿主 BODY（P1-04）
+  const confirmTriggerRef = useRef<HTMLElement | null>(null);
+  const previewTriggerRef = useRef<HTMLElement | null>(null);
+  const prevConfirmOpenRef = useRef(false);
+  const prevPreviewOpenRef = useRef(false);
+
+  // P0-04：跨修订按住 Space/Enter 拦截器
+  const heldSubmitKeyRef = useRef(false);
+  const blockedUntilKeyUpRef = useRef(false);
+  const prevPreviewRevRef = useRef<PreviewRevision | null>(null);
+
+  useEffect(() => {
+    setState(controller.getState());
+    return controller.subscribe((next) => setState(next));
+  }, [controller]);
+
+  // 面板打开时：初始焦点落在关闭按钮（绝不聚焦输入框），并主动复核一次上下文快照（P0-03）
+  useEffect(() => {
+    closeBtnRef.current?.focus();
+    if (controller.mode === 'normal' && controller.actions.kind === 'business') {
+      controller.actions.refreshContextSnapshot();
+    }
+  }, [controller]);
+
+  // 监听窗口失焦，防止 Space/Enter 标志卡死
+  useEffect(() => {
+    const win = shadowRoot.host.ownerDocument.defaultView;
+    if (!win) return;
+    const onBlur = () => {
+      heldSubmitKeyRef.current = false;
+      blockedUntilKeyUpRef.current = false;
+    };
+    const onWinKeyUp = (e: KeyboardEvent) => {
+      if (e.key === ' ' || e.key === 'Enter') {
+        heldSubmitKeyRef.current = false;
+        // 延迟至本轮 keyup/click 派发结束后再解除跨修订拦截
+        queueMicrotask(() => {
+          if (!heldSubmitKeyRef.current) {
+            blockedUntilKeyUpRef.current = false;
+          }
+        });
+      }
+    };
+    win.addEventListener('blur', onBlur);
+    win.addEventListener('keyup', onWinKeyUp, true);
+    return () => {
+      win.removeEventListener('blur', onBlur);
+      win.removeEventListener('keyup', onWinKeyUp, true);
+    };
+  }, [shadowRoot]);
+
+  const normalActions =
+    state.mode === 'normal' && controller.actions.kind === 'business' ? controller.actions : null;
+
+  const currentPreviewRev =
+    state.mode === 'normal' && isHidePreviewModalOpen(state.context.preview)
+      ? state.context.preview.previewRevision
+      : null;
+
+  const isSubmissionInFlight =
+    state.mode === 'normal' &&
+    (state.context.submission.status === 'prechecking' ||
+      state.context.submission.status === 'in_flight');
+
+  // 每次 previewRevision 变更时，如果正按住 Space/Enter，立刻封锁本轮松键激活（P0-04）
+  if (prevPreviewRevRef.current !== currentPreviewRev) {
+    if (prevPreviewRevRef.current !== null && currentPreviewRev !== null && heldSubmitKeyRef.current) {
+      blockedUntilKeyUpRef.current = true;
+    }
+    prevPreviewRevRef.current = currentPreviewRev;
+  }
+
+  useEffect(() => {
+    if (hiddenInFlightRev !== null && (currentPreviewRev !== hiddenInFlightRev || !isSubmissionInFlight)) {
+      setHiddenInFlightRev(null);
+    }
+  }, [currentPreviewRev, hiddenInFlightRev, isSubmissionInFlight]);
+
+  const hideModalVisible =
+    state.mode === 'normal' &&
+    isHidePreviewModalOpen(state.context.preview) &&
+    currentPreviewRev !== hiddenInFlightRev;
+
+  const hasSubModal = confirmAction !== null || hideModalVisible;
+
+  // 二级弹层打开期间同步给后层主壳施加/解除 inert，确保早于任何聚焦恢复且零帧窗口（P1-04）
+  useLayoutEffect(() => {
+    const shell = shellRef.current as (HTMLDivElement & { inert?: boolean }) | null;
+    if (shell) {
+      shell.inert = hasSubModal;
+    }
+  }, [hasSubModal]);
+
+  const restoreFocusWithinShadow = (preferred: HTMLElement | null) => {
+    if (isElementVisible(preferred) && shadowRoot.contains(preferred)) {
+      preferred.focus();
+      return;
+    }
+    if (isElementVisible(closeBtnRef.current)) {
+      closeBtnRef.current.focus();
+      return;
+    }
+    shellRef.current?.focus();
+  };
+
+  // 二级 ConfirmDialog 关闭后还焦给实际触发按钮（P1-04）
+  useEffect(() => {
+    const isOpen = confirmAction !== null;
+    if (prevConfirmOpenRef.current && !isOpen) {
+      const target = confirmTriggerRef.current;
+      confirmTriggerRef.current = null;
+      restoreFocusWithinShadow(target);
+    }
+    prevConfirmOpenRef.current = isOpen;
+  }, [confirmAction]);
+
+  // 预览弹窗关闭或被动过期（如 MESSAGE_UPDATED）后立即补焦，防止焦点跌回宿主 BODY（P1-04）
+  useEffect(() => {
+    if (!prevPreviewOpenRef.current && hideModalVisible) {
+      const active = shadowRoot.activeElement;
+      previewTriggerRef.current = active instanceof HTMLElement ? active : null;
+    } else if (prevPreviewOpenRef.current && !hideModalVisible) {
+      const target = previewTriggerRef.current;
+      previewTriggerRef.current = null;
+      if (confirmAction === null) {
+        restoreFocusWithinShadow(target);
+      }
+    }
+    prevPreviewOpenRef.current = hideModalVisible;
+  }, [hideModalVisible, confirmAction, shadowRoot]);
+
+  const openConfirm = (action: Exclude<ConfirmAction, null>) => {
+    const active = shadowRoot.activeElement;
+    confirmTriggerRef.current = active instanceof HTMLElement ? active : null;
+    setConfirmAction(action);
+  };
+
+  const handleConfirmHide = (token: HideConfirmationToken, rev: PreviewRevision) => {
+    if (!normalActions) return;
+    void normalActions.confirmHide({ confirmationToken: token, previewRevision: rev });
+  };
+
+  const handleToggleExclude = (rev: PreviewRevision, originalIndex: number) => {
+    if (!normalActions) return;
+    normalActions.toggleBatchExcludeIndex({ previewRevision: rev, originalIndex });
+  };
+
+  const handleCancelPreview = (rev: PreviewRevision) => {
+    if (!normalActions) return;
+    normalActions.cancelHidePreview(rev);
+  };
+
+  const handleClosePreviewOnly = () => {
+    if (currentPreviewRev !== null) {
+      setHiddenInFlightRev(currentPreviewRev);
+    }
+  };
+
+  const closeTopmostLayer = () => {
+    if (confirmAction !== null) {
+      if (!confirmBusy) {
+        setConfirmAction(null);
+      }
+      return;
+    }
+    if (hideModalVisible && currentPreviewRev !== null) {
+      if (isSubmissionInFlight) {
+        handleClosePreviewOnly();
+      } else {
+        handleCancelPreview(currentPreviewRev);
+      }
+      return;
+    }
+    onClose();
+  };
+
+  // 向 shadowHost 注册活动层补焦、同根顶层护栏与兜底 Esc 处理
+  useEffect(() => {
+    if (!registerLayerHandlers) return;
+    const focusDialog = (dialog: HTMLElement) => {
+      const list = getFocusableElements(dialog);
+      (list[0] ?? dialog.querySelector<HTMLElement>('.lb-dialog-title') ?? dialog).focus();
+    };
+    const getTopmostSubDialog = (): HTMLElement | null => {
+      return (
+        shadowRoot.querySelector<HTMLElement>('[role="alertdialog"]') ??
+        shadowRoot.querySelector<HTMLElement>('.lb-dialog')
+      );
+    };
+    registerLayerHandlers({
+      focusActiveLayer: () => {
+        const top = getTopmostSubDialog();
+        if (top) {
+          focusDialog(top);
+          return;
+        }
+        restoreFocusWithinShadow(closeBtnRef.current);
+      },
+      enforceTopmostFocus: (target: Node | null) => {
+        const top = getTopmostSubDialog();
+        if (!top) return;
+        if (target && (target === top || top.contains(target))) return;
+        focusDialog(top);
+      },
+      handleExternalEscape: () => {
+        closeTopmostLayer();
+      },
+    });
+  });
+
+  const handleConfirmDialog = async () => {
+    if (!confirmAction || !normalActions || confirmBusy) return;
+    setConfirmBusy(true);
+    setGlobalNotice(null);
+
+    try {
+      if (confirmAction.kind === 'delete_font') {
+        const res = await normalActions.deleteLocalFont(confirmAction.font.id);
+        if (!res.ok) {
+          setGlobalNotice({ tone: 'danger', text: formatError(res.error) });
+        }
+      } else if (confirmAction.kind === 'reset_prefs') {
+        const res = await normalActions.resetOwnPreferences();
+        if (res.ok) {
+          setGlobalNotice({ tone: 'success', text: '已恢复轻舟默认偏好（不改动宿主配置或本地字体库）。' });
+        } else {
+          setGlobalNotice({ tone: 'danger', text: formatError(res.error) });
+        }
+      } else if (confirmAction.kind === 'enter_safe_mode') {
+        await normalActions.setPersistedSafeMode(true);
+      }
+    } finally {
+      setConfirmBusy(false);
+      setConfirmAction(null);
+    }
+  };
+
+  const handleOverlayKeyDownCapture = (e: KeyboardEvent) => {
+    if (e.key === ' ' || e.key === 'Enter') {
+      heldSubmitKeyRef.current = true;
+    }
+  };
+
+  const handleOverlayKeyDown = (e: KeyboardEvent) => {
+    // 阻断全部按键向宿主 document/window 冒泡，防止触发 ST 快捷键（如 Ctrl+Enter 重新生成，P1-04）
+    e.stopPropagation();
+
+    // 组合输入态下保留输入法对 Esc/Enter 的默认处理，绝不关窗（P1-05）
+    if (e.isComposing || e.keyCode === 229) {
+      return;
+    }
+
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      closeTopmostLayer();
+      return;
+    }
+
+    if (e.key === 'Tab' && confirmAction === null && !hideModalVisible && shellRef.current) {
+      const list = getFocusableElements(shellRef.current);
+      if (list.length === 0) return;
+      const first = list[0]!;
+      const last = list[list.length - 1]!;
+      const active = shadowRoot.activeElement;
+      if (e.shiftKey && (active === first || active === shellRef.current || active === null)) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && active === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    }
+  };
+
+  const handleOverlayKeyUp = (e: KeyboardEvent) => {
+    e.stopPropagation();
+    if (e.key === ' ' || e.key === 'Enter') {
+      heldSubmitKeyRef.current = false;
+      queueMicrotask(() => {
+        if (!heldSubmitKeyRef.current) {
+          blockedUntilKeyUpRef.current = false;
+        }
+      });
+    }
+  };
+
+  const handleTabListKeyDown = (e: KeyboardEvent, currentIdx: number) => {
+    let nextIdx = -1;
+    if (e.key === 'ArrowRight') nextIdx = (currentIdx + 1) % TABS.length;
+    else if (e.key === 'ArrowLeft') nextIdx = (currentIdx - 1 + TABS.length) % TABS.length;
+    else if (e.key === 'Home') nextIdx = 0;
+    else if (e.key === 'End') nextIdx = TABS.length - 1;
+    if (nextIdx >= 0) {
+      e.preventDefault();
+      const targetTab = TABS[nextIdx]!;
+      setActiveTab(targetTab.id);
+      tabBtnRefs.current[targetTab.id]?.focus();
+    }
+  };
+
+  const prefBanner = state.mode === 'normal' ? formatPreferenceBanner(state.preferences) : null;
+
+  const confirmDialogConfig =
+    confirmAction === null
+      ? null
+      : confirmAction.kind === 'delete_font'
+        ? {
+            title: '确认删除本地字体',
+            description: `即将从当前账户的本机字体库中删除「${confirmAction.font.displayName}」。若该字体正在生效，轻舟会自动撤销其页面注册并回退至跟随主题。`,
+            note: '此操作仅删除轻舟自建 IndexedDB 中的该条记录，不可撤销；删除前请先自行保留本地字体源文件。',
+            confirmLabel: '确认删除',
+            tone: 'danger' as const,
+          }
+        : confirmAction.kind === 'reset_prefs'
+          ? {
+              title: '恢复轻舟默认设置',
+              description: '将重置轻舟的流畅减绘开关、安心字体开关与字号/行高偏好为默认值。',
+              note: '不会修改 SillyTavern 宿主设置，也不会删除已上传的本机字体文件或聊天记录。',
+              confirmLabel: '确认重置',
+              tone: 'primary' as const,
+            }
+          : {
+              title: '切换为安全直通模式',
+              description: '启用安全直通后，轻舟会立即停止本页所有业务观察器、历史纯文本减绘与本地字体样式，并尝试向宿主请求防抖保存直通标记。',
+              note: '进入安全直通后，如需恢复正常模式，请在恢复界面退出直通并手动刷新页面核对。',
+              confirmLabel: '立即进入安全直通',
+              tone: 'danger' as const,
+            };
+
+  return (
+    <div
+      class="lb-overlay"
+      data-mode={viewport.mode}
+      data-narrow={viewport.narrow ? '1' : '0'}
+      data-short={viewport.short ? '1' : '0'}
+      role="presentation"
+      onKeyDownCapture={handleOverlayKeyDownCapture}
+      onKeyDown={handleOverlayKeyDown}
+      onKeyUp={handleOverlayKeyUp}
+      onKeyPress={(e) => e.stopPropagation()}
+      onClick={(e) => {
+        if (e.target === e.currentTarget && confirmAction === null && !hideModalVisible) {
+          onClose();
+        }
+      }}
+    >
+      <div
+        ref={shellRef}
+        class="lb-shell"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="lb-panel-title"
+        tabIndex={-1}
+      >
+        <header class="lb-header">
+          <div class="lb-brand">
+            <h1 id="lb-panel-title" class="lb-title">
+              ⛵ {LIGHTBOAT_META.displayName}
+            </h1>
+            <span class="lb-ver lb-num">v{LIGHTBOAT_META.version}</span>
+          </div>
+
+          <div class="lb-header-actions">
+            {normalActions ? (
+              <>
+                <button
+                  type="button"
+                  class="lb-btn"
+                  title="切换为安全直通模式（停止所有业务功能）"
+                  onClick={() => openConfirm({ kind: 'enter_safe_mode' })}
+                >
+                  {viewport.narrow ? '直通' : '安全直通'}
+                </button>
+                <button
+                  type="button"
+                  class="lb-btn"
+                  title="恢复轻舟默认设置"
+                  onClick={() => openConfirm({ kind: 'reset_prefs' })}
+                >
+                  {viewport.narrow ? '默认' : '恢复默认'}
+                </button>
+              </>
+            ) : null}
+            <button
+              ref={closeBtnRef}
+              type="button"
+              class="lb-btn"
+              data-variant="ghost"
+              aria-label="关闭轻舟面板"
+              onClick={onClose}
+            >
+              ✕
+            </button>
+          </div>
+        </header>
+
+        {state.mode === 'normal' ? (
+          <nav class="lb-tabs" role="tablist" aria-label="轻舟功能分类">
+            {TABS.map((tab, idx) => (
+              <button
+                key={tab.id}
+                ref={(el) => {
+                  tabBtnRefs.current[tab.id] = el;
+                }}
+                type="button"
+                role="tab"
+                id={`lb-tab-${tab.id}`}
+                tabIndex={activeTab === tab.id ? 0 : -1}
+                aria-selected={activeTab === tab.id}
+                aria-controls={`lb-panel-${tab.id}`}
+                class="lb-tab"
+                onClick={() => setActiveTab(tab.id)}
+                onKeyDown={(e) => handleTabListKeyDown(e, idx)}
+              >
+                {viewport.narrow ? tab.short : tab.full}
+              </button>
+            ))}
+          </nav>
+        ) : null}
+
+        <main class="lb-body">
+          {prefBanner ? (
+            <div class="lb-banner" data-tone="warn" role="status">
+              <span class="lb-banner-title">配置状态提示</span>
+              <span>{prefBanner}</span>
+            </div>
+          ) : null}
+
+          {globalNotice ? (
+            <div class="lb-banner" data-tone={globalNotice.tone} role="status">
+              {globalNotice.text}
+            </div>
+          ) : null}
+
+          {state.mode !== 'normal' ? (
+            <RecoveryView state={state} actions={controller.actions} />
+          ) : normalActions ? (
+            <div
+              class="lb-tabpanel"
+              role="tabpanel"
+              id={`lb-panel-${activeTab}`}
+              aria-labelledby={`lb-tab-${activeTab}`}
+            >
+              {activeTab === 'fluidity' ? (
+                <FluidityTab state={state.fluidity} actions={normalActions} />
+              ) : activeTab === 'context' ? (
+                <ContextTab
+                  state={state.context}
+                  actions={normalActions}
+                  onRecoverLostFocus={() => {
+                    const doc = shadowRoot.host.ownerDocument;
+                    const active = doc.activeElement;
+                    const shadowActive = shadowRoot.activeElement;
+                    const lostFocus =
+                      !active ||
+                      active === doc.body ||
+                      active === doc.documentElement ||
+                      (active === shadowRoot.host && (!shadowActive || !shadowActive.isConnected));
+                    if (lostFocus && !hasSubModal) {
+                      restoreFocusWithinShadow(closeBtnRef.current);
+                    }
+                  }}
+                />
+              ) : activeTab === 'typography' ? (
+                <TypographyTab
+                  state={state.typography}
+                  actions={normalActions}
+                  onRequestDeleteFont={(font) => openConfirm({ kind: 'delete_font', font })}
+                />
+              ) : (
+                <CleanerTab state={state.cleaner} actions={normalActions} />
+              )}
+            </div>
+          ) : null}
+        </main>
+
+        <footer class="lb-footer">
+          <span>独立轻量优化 · 零宿主文件改写 · 零请求拦截</span>
+          <span class="lb-num">
+            {viewport.mode === 'desktop' ? '桌面居中' : '紧凑全屏'} · {viewport.width}×{viewport.height}
+          </span>
+        </footer>
+      </div>
+
+      {state.mode === 'normal' && hideModalVisible && currentPreviewRev !== null ? (
+        <HidePreviewModal
+          key={currentPreviewRev}
+          preview={state.context.preview}
+          submission={state.context.submission}
+          isActivationBlockedByHeldKey={() => blockedUntilKeyUpRef.current}
+          onToggleExclude={handleToggleExclude}
+          onCancel={handleCancelPreview}
+          onCloseOnly={handleClosePreviewOnly}
+          onConfirm={handleConfirmHide}
+        />
+      ) : null}
+
+      {confirmDialogConfig ? (
+        <ConfirmDialog
+          open
+          title={confirmDialogConfig.title}
+          description={confirmDialogConfig.description}
+          note={confirmDialogConfig.note}
+          confirmLabel={confirmDialogConfig.confirmLabel}
+          tone={confirmDialogConfig.tone}
+          busy={confirmBusy}
+          onConfirm={handleConfirmDialog}
+          onCancel={() => {
+            if (!confirmBusy) {
+              setConfirmAction(null);
+            }
+          }}
+        />
+      ) : null}
+    </div>
+  );
+}

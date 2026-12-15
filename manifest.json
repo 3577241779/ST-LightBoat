@@ -1,0 +1,10 @@
+{
+  "display_name": "轻舟 (ST-LightBoat)",
+  "version": "0.1.0",
+  "author": "3577241779 (ST-LightBoat Contributors)",
+  "homePage": "https://github.com/3577241779/ST-LightBoat",
+  "js": "dist/index.js",
+  "requires": [],
+  "optional": [],
+  "auto_update": false
+}

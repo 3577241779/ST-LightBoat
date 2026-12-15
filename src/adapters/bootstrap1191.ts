@@ -1,0 +1,132 @@
+/** 只从当前扩展所在的 ST 资源根加载 1.19.1 的规范模块，不猜目录深度。 */
+import {
+  bind1191,
+  defaultBindings,
+  documentLoadBlocked,
+  verifyNative1191,
+  type HostBindings,
+  type HostContext,
+} from './stHost';
+import { attempt, record } from '../kernel/results';
+
+interface HostResources {
+  readonly url: string;
+  readonly read: () => HostContext;
+  readonly load: (url: string) => Promise<unknown>;
+}
+
+function autoWriter(read: HostResources['read']) {
+  let seen = false;
+  return () => {
+    const bag = read().extensionSettings;
+    if (!record(bag)) return true;
+    const installed = typeof Reflect.get(globalThis, 'HideHelper_interceptGeneration') === 'function';
+    if (installed || 'hide' in bag) seen = true;
+    if (!seen) return false;
+    const config = bag['hide'];
+    if (!record(config)) return true;
+    if (config['enabled'] === false) return false;
+    return config['enabled'] !== true || config['autoHideEnabled'] !== false;
+  };
+}
+
+export async function createLiveHostBindings(
+  doc: Document = document,
+  resources: HostResources = {
+    url: import.meta.url,
+    read: defaultBindings().getContext,
+    load: (url) => import(/* @vite-ignore */ url),
+  },
+): Promise<HostBindings> {
+  const { url, read, load } = resources;
+  const base = new URL(url);
+  const index = base.pathname.indexOf('/scripts/extensions/');
+  if (index < 0) return { getContext: read };
+  const root = new URL(base.pathname.slice(0, index + 1), base);
+  async function get(path: string) {
+    try {
+      const module = await load(new URL(path, root).href);
+      return record(module) ? module : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  const [user, script, constants, slash, parser, errors] = await Promise.all([
+    get('scripts/user.js'),
+    get('script.js'),
+    get('scripts/constants.js'),
+    get('scripts/slash-commands.js'),
+    get('scripts/slash-commands/SlashCommandParser.js'),
+    get('scripts/slash-commands/SlashCommandParserError.js'),
+  ]);
+  const swipe = constants?.['SWIPE_STATE'];
+  const parserError = errors?.['SlashCommandParserError'];
+  const otherWriter = autoWriter(read);
+  const verified = attempt(() => verifyNative1191(read(), slash, parser), { nativeConflict: true });
+  const bindings = bind1191(
+    {
+      users: {
+        get accountsEnabled() {
+          const value = user?.['accountsEnabled'];
+          if (typeof value !== 'boolean') throw Error('account_unknown');
+          return value;
+        },
+        get currentUser() {
+          const value = user?.['currentUser'];
+          return record(value) && typeof value['handle'] === 'string' ? { handle: value['handle'] } : null;
+        },
+      },
+      script: {
+        isGenerating: () => {
+          const readGenerating = script?.['isGenerating'];
+          const value = typeof readGenerating === 'function' ? readGenerating() : undefined;
+          if (typeof value !== 'boolean') throw Error('generation_unknown');
+          return value;
+        },
+      },
+      swipeNone: record(swipe) ? swipe['NONE'] : undefined,
+      evidence: () => {
+        const ctx = read(),
+          id = ctx.characterId,
+          characters = script?.['characters'];
+        const character = Array.isArray(characters) && id != null ? characters[Number(id)] : undefined;
+        // 晚挂载时用实时模块中的角色、文件和非空数组相互印证。切聊期间仍由 StHost 的加载闸门否决。
+        const switching = ctx.groupId == null && documentLoadBlocked(doc);
+        const loaded =
+          !switching &&
+          !!ctx.chatId &&
+          id != null &&
+          String(script?.['this_chid']) === String(id) &&
+          record(character) &&
+          character['chat'] === ctx.chatId &&
+          Array.isArray(ctx.chat) &&
+          ctx.chat.length > 0 &&
+          script?.['chat'] === ctx.chat &&
+          !!ctx.eventSource &&
+          !!ctx.eventTypes?.['CHAT_CHANGED'] &&
+          !!ctx.eventTypes['CHAT_LOADED'];
+        return {
+          loaded,
+          switching,
+          editing: !!doc.querySelector(
+            '#chat #curEditTextarea, #chat .reasoning_edit_textarea, #chat .edit_textarea, #chat [contenteditable="true"]',
+          ),
+          otherWriter: otherWriter(),
+        };
+      },
+      ...(typeof parserError === 'function'
+        ? { isParserError: (e: unknown) => e instanceof parserError }
+        : {}),
+    },
+    read,
+  );
+  return {
+    ...bindings,
+    ...verified,
+    currentCharacter: (id) => {
+      const characters = script?.['characters'];
+      return Array.isArray(characters) ? characters[Number(id)] : undefined;
+    },
+    offline: () => script?.['online_status'] === 'no_connection',
+  };
+}

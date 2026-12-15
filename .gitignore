@@ -1,0 +1,8 @@
+# NOTE: dist/ is intentionally committed so SillyTavern can install directly
+# via "Extensions -> Install extension" (git clone) without running npm build.
+node_modules/
+.vite/
+*.log
+*.zip
+.DS_Store
+Thumbs.db

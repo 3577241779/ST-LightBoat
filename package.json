@@ -1,0 +1,22 @@
+{
+  "name": "st-lightboat",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "轻舟 (ST-LightBoat) - 独立轻量、零篡改的 SillyTavern 前端体验优化扩展",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "build": "vite build"
+  },
+  "dependencies": {
+    "preact": "^10.25.4"
+  },
+  "devDependencies": {
+    "jsdom": "^26.0.0",
+    "typescript": "^5.8.2",
+    "vite": "^6.2.0",
+    "vitest": "^3.0.8"
+  }
+}
