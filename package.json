@@ -1,6 +1,6 @@
 {
   "name": "st-lightboat",
-  "version": "0.1.0",
+  "version": "0.2.0-rc",
   "private": true,
   "type": "module",
   "description": "轻舟 (ST-LightBoat) - 独立轻量、零篡改的 SillyTavern 前端体验优化扩展",
@@ -8,12 +8,15 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:m1": "playwright test --config tests/e2e/m1/playwright.config.ts",
     "build": "vite build"
   },
   "dependencies": {
     "preact": "^10.25.4"
   },
   "devDependencies": {
+    "@playwright/test": "1.66.0",
+    "@types/node": "22.20.8",
     "jsdom": "^26.0.0",
     "typescript": "^5.8.2",
     "vite": "^6.2.0",

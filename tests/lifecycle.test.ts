@@ -42,6 +42,7 @@ describe('01 冷启/直通与分域取消', () => {
   it('10 次启停清空字体、观察、监听和待执行帧，历史方法失效', async () => {
     const f = fixture();
     f.doc.body.innerHTML = '<div id="chat"></div>';
+    const observe = vi.spyOn(MutationObserver.prototype, 'observe');
     const spy = vi.spyOn(MutationObserver.prototype, 'disconnect');
     for (let i = 0; i < 10; i++) {
       const { a, c } = f.setup();
@@ -56,7 +57,11 @@ describe('01 冷启/直通与分域取消', () => {
       expect(f.queue.size + f.callbacks.size + f.faces.size).toBe(0);
       expect((await a.setFluidityEnabled(true)).ok).toBe(false);
     }
-    expect(spy).toHaveBeenCalledTimes(10);
+    // 分类与正文是两个独立通道，不能用总次数掩盖同一实例重复清理。
+    const mounted = new Set(observe.mock.contexts);
+    expect(mounted.size).toBeGreaterThanOrEqual(20);
+    expect(spy).toHaveBeenCalledTimes(mounted.size);
+    for (const instance of mounted) expect(spy.mock.contexts.filter(x => x === instance)).toHaveLength(1);
     expect(f.db.close).toHaveBeenCalledTimes(10);
   });
   it('未打开的连接晚到仅关闭', async () => {

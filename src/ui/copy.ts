@@ -10,6 +10,9 @@ import type {
   SingleHideBlockedReason,
   StorageSuspectedCategory,
 } from '../types/contract';
+import type { ModuleId, ModulePhase, ModuleReason, PerfPreset, ThemeMode } from '../types/perfPorts';
+import type { HistoryState, TruncationState } from '../types/historyPorts';
+import type { MotionReason } from '../types/motionPorts';
 
 const ERROR_TEXT: Record<LightBoatErrorCode, string> = {
   unsupported: '当前浏览器或宿主环境不支持此项能力。',
@@ -21,6 +24,7 @@ const ERROR_TEXT: Record<LightBoatErrorCode, string> = {
   invalid_input: '输入值无效或超出允许范围，请核对后重试。',
   busy: '当前已有操作正在进行，请等待完成后再试。',
   stale_expired: '会话、楼层状态或预览已过期，请重新生成预览后再操作。',
+  restore_failed: '未能确认宿主首屏条数已恢复，请在宿主设置中核对。',
   ownership_conflict: '检测到页面节点或资源归属冲突，已安全跳过以防干扰其他扩展。',
   file_missing: '本地字体库中找不到对应文件，可能已被删除或清理。',
   decode_failed: '字体文件解码失败，请确认文件完整且为有效字体格式。',
@@ -200,4 +204,111 @@ export function formatSubmissionOutcome(outcome: HideSubmissionOutcome): {
         detail: '本页已保守锁定隐藏提交，请核对当前聊天后再刷新页面。',
       };
   }
+}
+
+const PRESET_TEXT: Record<PerfPreset, string> = {
+  conservative: '保守',
+  balanced: '均衡',
+  aggressive: '极速',
+};
+
+const THEME_TEXT: Record<ThemeMode, string> = {
+  auto: '跟随酒馆',
+  dark: '极夜深色',
+  warm: '温润羊皮纸',
+  'high-contrast': '高对比',
+};
+
+const MODULE_LABEL: Record<ModuleId, string> = {
+  history: '自适应补楼',
+  truncation: '首屏托管',
+  stream: '流式防抢滚',
+  cards: '历史卡片',
+  effects: '局部特效',
+};
+
+const MODULE_PHASE_TEXT: Record<ModulePhase, string> = {
+  off: '未启用',
+  loading: '加载中',
+  mounting: '挂载中',
+  active: '已挂载',
+  draining: '退出中',
+  faulted: '异常',
+};
+
+const MODULE_REASON_TEXT: Record<ModuleReason, string> = {
+  unsupported: '当前宿主或浏览器不支持',
+  owner_conflict: '检测到其他扩展或写者冲突，已自动退让',
+  ambiguous_root: '检测到重复同 ID 根节点，已禁用依赖全局 ID 的增强',
+  unverified_account: '多账户身份未就绪，已安全锁定',
+  loading_chat: '聊天加载中，等待稳定',
+  stale: '会话或代次已更新',
+  mount_failed: '模块挂载失败，已安全回退',
+  cleanup_failed: '卸载清理异常，该模块已熔断',
+  dependency: '前置依赖未开启',
+  not_authorized: '尚未显式授权',
+};
+
+const HISTORY_REASON_TEXT: Record<Exclude<HistoryState['reason'], null>, string> = {
+  busy: '已有补楼任务进行中',
+  stale: '聊天或视图已变更，已放弃本轮',
+  owner_conflict: '检测到其他补楼优化插件，已自动退让',
+  unsupported: '当前宿主未暴露安全补楼入口',
+  external: '检测到外部补楼操作，已立即让权',
+  user: '检测到用户新滚动意图，已暂停自动补楼',
+  host_error: '宿主补楼调用发生异常',
+  exhausted: '已加载到最早一条消息',
+};
+
+const TRUNCATION_REASON_TEXT: Record<Exclude<TruncationState['reason'], null>, string> = {
+  owner_conflict: '检测到其他限楼插件或外部归属冲突，已退让',
+  invalid_count: '请输入 5–1000 且步长为 5 的有效整数',
+  unsupported: '当前页面未找到可校验的首屏条数控件',
+  external: '检测到宿主或外部修改了首屏条数，已放权不拉锯',
+  host_error: '写入宿主首屏设置时发生异常',
+  stale: '账户或会话已切换，原托管记录失效',
+};
+
+const MOTION_REASON_TEXT: Record<MotionReason, string> = {
+  unsupported: '当前环境或对象不满足安全准入条件',
+  owner_conflict: '检测到其他写者或插件接管，已退让',
+  stale: '代次或目标已过期',
+  busy: '当前正忙',
+  restore_failed: '部分卡片恢复未确认，已保留可见后备并熔断同类',
+  protocol_failed: '协作卡未返回有效暂停确认（ACK）',
+  oscillation: '检测到连续抢滚往返，本轮已自动熔断',
+  background: '页面切入后台或失焦，已安全退让',
+  media_failed: '静态媒体校验未通过，保持原图不释放',
+};
+
+export function formatPerfPreset(preset: PerfPreset): string {
+  return PRESET_TEXT[preset];
+}
+
+export function formatThemeMode(mode: ThemeMode): string {
+  return THEME_TEXT[mode];
+}
+
+export function formatModuleLabel(id: ModuleId): string {
+  return MODULE_LABEL[id];
+}
+
+export function formatModulePhase(phase: ModulePhase): string {
+  return MODULE_PHASE_TEXT[phase];
+}
+
+export function formatModuleReason(reason: ModuleReason): string {
+  return MODULE_REASON_TEXT[reason];
+}
+
+export function formatHistoryReason(reason: Exclude<HistoryState['reason'], null>): string {
+  return HISTORY_REASON_TEXT[reason];
+}
+
+export function formatTruncationReason(reason: Exclude<TruncationState['reason'], null>): string {
+  return TRUNCATION_REASON_TEXT[reason];
+}
+
+export function formatMotionReason(reason: MotionReason): string {
+  return MOTION_REASON_TEXT[reason];
 }

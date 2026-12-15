@@ -567,7 +567,7 @@ export const LIGHTBOAT_SHADOW_CSS = `
   width: 46px;
   height: 26px;
   border-radius: 999px;
-  background: var(--lb-border);
+  background: var(--lb-switch-track-off, var(--lb-border));
   position: relative;
   transition: background 150ms ease;
 }
@@ -583,13 +583,22 @@ export const LIGHTBOAT_SHADOW_CSS = `
   width: 20px;
   height: 20px;
   border-radius: 50%;
-  background: #ffffff;
+  background: var(--lb-switch-thumb-off, #ffffff);
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
-  transition: transform 150ms ease;
+  transition: transform 150ms ease, background 150ms ease;
 }
 
 .lb-switch[aria-checked="true"] .lb-switch-thumb {
+  background: var(--lb-switch-thumb-on, var(--lb-accent-text, #062033));
   transform: translateX(20px);
+}
+
+.lb-btn[aria-disabled="true"],
+.lb-switch[aria-disabled="true"],
+.lb-seg-btn[aria-disabled="true"],
+.lb-preset-card[aria-disabled="true"] {
+  opacity: 0.52;
+  cursor: wait;
 }
 
 /* Inputs & Form Grid */
@@ -798,6 +807,119 @@ export const LIGHTBOAT_SHADOW_CSS = `
   color: var(--lb-text);
   overflow-wrap: anywhere;
   word-break: break-word;
+}
+
+/* M1a 性能档位、模块健康条与高对比无障碍增强 */
+.lb-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  min-width: 0;
+}
+
+.lb-overlay[data-narrow="1"] .lb-preset-grid {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.lb-preset-card {
+  appearance: none;
+  text-align: left;
+  min-height: 44px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--lb-border);
+  background: var(--lb-card-alt);
+  color: var(--lb-text);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-family: inherit;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+
+.lb-preset-card:hover:not(:disabled) {
+  border-color: var(--lb-accent);
+  background: var(--lb-accent-soft);
+}
+
+.lb-preset-card[aria-pressed="true"] {
+  border-color: var(--lb-accent);
+  background: var(--lb-accent-soft);
+  box-shadow: inset 0 0 0 1px var(--lb-accent);
+}
+
+.lb-preset-card:focus-visible {
+  outline: 2px solid var(--lb-accent);
+  outline-offset: 2px;
+}
+
+.lb-preset-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--lb-text);
+}
+
+.lb-preset-sub {
+  font-size: 11.5px;
+  color: var(--lb-text-2);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.lb-mod-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 8px;
+  min-width: 0;
+}
+
+.lb-mod-pill {
+  background: var(--lb-card-alt);
+  border: 1px solid var(--lb-border);
+  border-radius: 8px;
+  padding: 7px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.lb-divider {
+  height: 1px;
+  background: var(--lb-border);
+  opacity: 0.45;
+  margin: 2px 0;
+}
+
+:host([data-theme-mode="high-contrast"]) .lb-btn:focus-visible,
+:host([data-theme-mode="high-contrast"]) .lb-tab:focus-visible,
+:host([data-theme-mode="high-contrast"]) .lb-input:focus-visible,
+:host([data-theme-mode="high-contrast"]) .lb-select:focus-visible,
+:host([data-theme-mode="high-contrast"]) .lb-switch:focus-visible,
+:host([data-theme-mode="high-contrast"]) .lb-seg-btn:focus-visible,
+:host([data-theme-mode="high-contrast"]) .lb-preset-card:focus-visible {
+  outline: 3px solid var(--lb-accent);
+  outline-offset: 2px;
+}
+
+@media (forced-colors: active) {
+  .lb-shell,
+  .lb-card,
+  .lb-btn,
+  .lb-preset-card,
+  .lb-seg,
+  .lb-badge,
+  .lb-banner {
+    forced-color-adjust: auto;
+    border: 1px solid ButtonText;
+  }
+  .lb-btn:focus-visible,
+  .lb-preset-card:focus-visible,
+  .lb-tab:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
 }
 
 /* Secondary modal (Confirm / Hide Preview) — relative to .lb-overlay single coordinate system */

@@ -35,7 +35,10 @@ async function mounted(native = false) {
   const root = document.createElement('div');
   root.id = 'chat';
   root.getBoundingClientRect = () => new DOMRect(0, 0, 500, 600);
-  document.body.append(root);
+  const sheld = document.createElement('div');
+  sheld.id = 'sheld';
+  sheld.append(root);
+  document.body.append(sheld);
   if (native) f.chat.splice(0, f.chat.length, ...Array.from({ length: 40 }, (_, i) => msg(i)));
   const rows = f.chat.map((_, i) => {
     const el = document.createElement('div');

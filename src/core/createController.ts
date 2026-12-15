@@ -1,3 +1,6 @@
+import { performanceService } from './performance';
+import { DomObserverHub } from '../kernel/domObserverHub';
+import { ScrollViewportArbiter } from '../kernel/scrollViewportArbiter';
 import type {
   LightBoatActions,
   LightBoatController,
@@ -17,6 +20,7 @@ import type {
 } from '../types/contract';
 import { LIGHTBOAT_LIMITS as L } from '../types/contract';
 import { StHost, pageChannel, accountKey, defaultBindings, type HostBindings } from '../adapters/stHost';
+import { chatRoot, watchRoots } from '../adapters/st/roots';
 import { ChatDom } from '../adapters/chatDom';
 import { HideAdvisor } from '../engines/context/hideAdvisor';
 import { Navigator } from '../engines/context/chatNavigator';
@@ -158,6 +162,11 @@ export function createController(options: ControllerOptions = {}): LightBoatCont
     });
     enter('persisted_safe', issue, exit, persistenceStatus);
   }
+  const nextPreferences = host.nextSettings();
+  if (!nextPreferences) {
+    enter('config_safe', error('config', 'config_unknown_version'));
+    return controller;
+  }
   const owner = generation;
   let preferences: HostPreferenceState = settings;
   const prefs = () => preferences.preferences;
@@ -174,6 +183,9 @@ export function createController(options: ControllerOptions = {}): LightBoatCont
     return true;
   }
   host.start();
+  const arbiter = new ScrollViewportArbiter(options.requestFrame);
+  const hub = new DomObserverHub();
+  const performance = performanceService(host, owner, nextPreferences, hub, arbiter, check, publish);
   let ready = false,
     styleVersion = 0;
   const inspector = new Inspector(options.storage ?? browserStorage(), publish);
@@ -200,6 +212,8 @@ export function createController(options: ControllerOptions = {}): LightBoatCont
       publish();
     },
     (flagChanged) => refreshSnapshot(false, undefined, flagChanged),
+    arbiter,
+    hub,
   );
   let fluid = dom.initial(),
     applied = 0,
@@ -219,6 +233,7 @@ export function createController(options: ControllerOptions = {}): LightBoatCont
   function refreshSnapshot(reconcile = true, requestedPage?: number, flagChanged = false) {
     if (!ready || !check()) return;
     const resumed = reconcile && host.reconcileGeneration();
+    if (resumed) performance.refreshRendering();
     const v = host.view();
     if (
       flagChanged ||
@@ -254,7 +269,7 @@ export function createController(options: ControllerOptions = {}): LightBoatCont
       urlForcedSafe: false,
       preferences,
       account,
-      fluidity: fluid,
+      fluidity: { ...fluid, hostTruncation: host.truncation(), perf: performance.snapshot() },
       context: {
         session: view.session,
         keepRecentInput: advisor.raw,
@@ -275,7 +290,8 @@ export function createController(options: ControllerOptions = {}): LightBoatCont
     if (!check()) return stale();
     const next = { ...prefs(), ...patch };
     const old = prefs();
-    if ((Object.keys(patch) as (keyof LightBoatPreferences)[]).every((k) => old[k] === next[k])) return done;
+    if (!(preferences.status === 'known_writable' && preferences.pageOnlyFallback) &&
+        (Object.keys(patch) as (keyof LightBoatPreferences)[]).every((k) => old[k] === next[k])) return done;
     const s = ++saveSerial;
     preferences = {
       status: 'known_writable',
@@ -319,6 +335,7 @@ export function createController(options: ControllerOptions = {}): LightBoatCont
   }
   const business: LightBoatBusinessActions = {
     kind: 'business',
+    ...performance.actions,
     async setPersistedSafeMode(enabled) {
       if (!check()) return stale();
       if (enabled !== true) return fail('config', 'invalid_input');
@@ -335,10 +352,14 @@ export function createController(options: ControllerOptions = {}): LightBoatCont
       persisted(error('config', 'access_denied'), 'save_rejected_page_only');
       return fail('config', 'access_denied');
     },
-    resetOwnPreferences() {
-      if (!check()) return Promise.resolve(stale());
+    async resetOwnPreferences() {
+      if (!check()) return stale();
       styleVersion++;
-      return change(defaults);
+      const base = await change(defaults);
+      if (!check()) return stale();
+      if (!base.ok && base.error.code !== 'access_denied') return base;
+      const next = await performance.reset();
+      return next.ok ? base : next;
     },
     setFluidityEnabled(value) {
       return typeof value === 'boolean'
@@ -455,11 +476,14 @@ export function createController(options: ControllerOptions = {}): LightBoatCont
   actions = Object.freeze(business);
   cleanup.push(
     () => scheduler.destroy(),
+    () => hub.destroy(),
+    () => arbiter.destroy(),
     () => advisor.destroy(),
     () => nav.destroy(),
     () => inspector.destroy(),
     () => typography.destroy(),
     () => dom.destroy(),
+    () => performance.destroy(),
     channel.listen(() => {
       if (!live()) return;
       if (channel.state.status !== 'idle') advisor.invalidate();
@@ -474,6 +498,8 @@ export function createController(options: ControllerOptions = {}): LightBoatCont
   cleanup.push(
     host.observe((event) => {
       if (!check()) return;
+      if (event === 'session' || event === 'loaded' || event === 'account') performance.onSession();
+      else if (event !== 'layout') performance.refreshRendering();
       if (event === 'layout') {
         nav.refreshMounted();
         dom.schedule();
@@ -488,6 +514,25 @@ export function createController(options: ControllerOptions = {}): LightBoatCont
     }),
   );
   dom.start();
+  // 分类撤权是常驻通道。即使所有减负能力关闭，换根后仍需接收原生 is_system 更新。
+  let lastRoot = chatRoot(host.doc);
+  function rebind() {
+    if (!check()) return;
+    unwatch();
+    unwatch = watchRoots(host.doc, rebind);
+    const next = chatRoot(host.doc);
+    if (next !== lastRoot) {
+      lastRoot = next;
+      arbiter.invalidate();
+      dom.changed();
+      refreshSnapshot(false);
+    }
+    void performance.refresh();
+    publish();
+  }
+  let unwatch = watchRoots(host.doc, rebind);
+  cleanup.push(() => unwatch());
+  void performance.refresh();
   if (!host.view().streaming) void nav.search();
   void typography.list();
   if (prefs().typographyEnabled && prefs().selectedFontId) void typography.select(prefs().selectedFontId);

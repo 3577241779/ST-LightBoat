@@ -1,5 +1,13 @@
 import { describe, it, expect } from 'vitest';
 import ts from 'typescript';
+import { auditProgram } from './architecture/policy';
+import { legacy, mutate } from './architecture/legacy';
+
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { gzipSync } from 'node:zlib';
+import { assertBudget, type Attribution } from './architecture/budget';
+const manifestPath = 'node_modules/.cache/lightboat-build.json';
 
 const files = import.meta.glob<string>('../src/**/*.{ts,tsx}', {
   eager: true,
@@ -16,12 +24,14 @@ const distFiles = import.meta.glob<string>('../dist/**/*.js', {
 const INDEX_ALLOWED_DYNAMIC_IMPORTS = new Set([
   './ui/safeEntry',
   './adapters/bootstrap1191',
+  './adapters/st/preflight',
   './ui/shadowHost',
   './ui/mount',
 ]);
 
 const INDEX_BUSINESS_DYNAMIC_IMPORTS = new Set([
   './adapters/bootstrap1191',
+  './adapters/st/preflight',
   './ui/shadowHost',
   './ui/mount',
 ]);
@@ -68,7 +78,9 @@ function subtreeContainsDynamicImport(root: ts.Node): boolean {
   return found;
 }
 
-function collectDynamicImportNodes(root: ts.Node): Array<{ readonly node: ts.CallExpression; readonly spec: string }> {
+function collectDynamicImportNodes(
+  root: ts.Node,
+): Array<{ readonly node: ts.CallExpression; readonly spec: string }> {
   const results: Array<{ readonly node: ts.CallExpression; readonly spec: string }> = [];
   const walk = (n: ts.Node) => {
     if (ts.isCallExpression(n) && n.expression.kind === ts.SyntaxKind.ImportKeyword) {
@@ -135,9 +147,9 @@ function resolveStringExpr(expr: ts.Expression, stack: readonly LexicalScope[]):
 function isCollectionTypeNode(typeNode: ts.TypeNode | undefined): boolean {
   return Boolean(
     typeNode &&
-      ts.isTypeReferenceNode(typeNode) &&
-      ts.isIdentifier(typeNode.typeName) &&
-      LOCAL_COLLECTION_CTORS.has(typeNode.typeName.text),
+    ts.isTypeReferenceNode(typeNode) &&
+    ts.isIdentifier(typeNode.typeName) &&
+    LOCAL_COLLECTION_CTORS.has(typeNode.typeName.text),
   );
 }
 
@@ -251,6 +263,87 @@ function checkIndexColdStartOrder(sf: ts.SourceFile): string[] {
   }
 
   const postForcedStmts = stmts.slice(forcedStmtIndex + 1);
+  const forcedStmt = stmts[forcedStmtIndex] as ts.IfStatement;
+  function normalized(n: ts.Node) {
+    return n.getText(sf).replace(/\s+/g, '').replaceAll('"', "'");
+  }
+  function epoch(s: ts.Statement | undefined) {
+    return (
+      !!s &&
+      ts.isIfStatement(s) &&
+      normalized(s.expression) === '!isCurrent()' &&
+      statementEndsUnconditionally(s.thenStatement)
+    );
+  }
+  if (normalized(forcedStmt.expression) !== "forced(search)||forced(win.location?.search??'')")
+    issues.push('BOOT:forced-condition');
+  const gate = postForcedStmts.findIndex(
+    (stmt) =>
+      ts.isIfStatement(stmt) &&
+      normalized(stmt.expression) === "gate.kind!=='normal'" &&
+      statementEndsUnconditionally(stmt.thenStatement),
+  );
+  const read = postForcedStmts.findIndex(
+    (stmt) =>
+      ts.isVariableStatement(stmt) &&
+      stmt.declarationList.declarations.some((d) => normalized(d) === 'gate=awaitpreflight(isCurrent)'),
+  );
+  if (
+    gate < 0 ||
+    read < 0 ||
+    read >= gate ||
+    !epoch(postForcedStmts[read - 1]) ||
+    !epoch(postForcedStmts[read + 1])
+  )
+    issues.push('BOOT:preflight');
+  const before = (node: ts.Node, base: ts.Node) => node.getStart(sf) < base.end;
+  function scan(n: ts.Node) {
+    if (
+      ts.isCallExpression(n) &&
+      ts.isIdentifier(n.expression) &&
+      n.expression.text === 'bootLightBoat' &&
+      (gate < 0 || before(n, postForcedStmts[gate]!))
+    )
+      issues.push('BOOT:business-call');
+    ts.forEachChild(n, scan);
+  }
+  scan(sf);
+  const safeCalls = collectDynamicImportNodes(forcedStmt.thenStatement);
+  const safeStmts = ts.isBlock(forcedStmt.thenStatement) ? forcedStmt.thenStatement.statements : [];
+  const safeIndex = safeStmts.findIndex((s) => collectDynamicImportNodes(s).length > 0);
+  if (
+    safeCalls.length !== 1 ||
+    safeCalls[0]?.spec !== './ui/safeEntry' ||
+    !epoch(safeStmts[safeIndex - 1]) ||
+    !epoch(safeStmts[safeIndex + 1])
+  )
+    issues.push('BOOT:epoch');
+  for (const { node, spec } of collectDynamicImportNodes(sf)) {
+    if (!INDEX_BUSINESS_DYNAMIC_IMPORTS.has(spec)) continue;
+    const i = postForcedStmts.findIndex((s) => isDescendantOfAny(node, [s]));
+    if (spec === './adapters/st/preflight') {
+      if (!epoch(postForcedStmts[i - 1]) || !epoch(postForcedStmts[i + 1]) || i >= read)
+        issues.push('BOOT:epoch');
+    } else {
+      if (i <= gate || gate < 0) issues.push('BOOT:preflight-order');
+      if (spec === './ui/shadowHost') {
+        const fn = ts.findAncestor(node, ts.isArrowFunction);
+        if (
+          !fn ||
+          !ts.isCallExpression(fn.parent) ||
+          normalized(fn.parent.expression) !== 'createEntryService' ||
+          fn.parent.arguments[1] !== fn ||
+          !ts.isBlock(fn.body)
+        ) {
+          issues.push('BOOT:panel-lazy');
+        } else {
+          const inner = fn.body.statements;
+          const p = inner.findIndex((s) => isDescendantOfAny(node, [s]));
+          if (!epoch(inner[p - 1]) || !epoch(inner[p + 1])) issues.push('BOOT:epoch');
+        }
+      }
+    }
+  }
 
   // 检查整份文件内所有业务动态导入，必须全部落在 boot() 的 postForcedStmts 中，且位于 isCurrent() 检查之后
   const allFileDynamicImports = collectDynamicImportNodes(sf);
@@ -267,7 +360,9 @@ function checkIndexColdStartOrder(sf: ts.SourceFile): string[] {
     const biz = collectDynamicImportNodes(stmt).filter((d) => INDEX_BUSINESS_DYNAMIC_IMPORTS.has(d.spec));
     if (biz.length > 0) {
       if (!sawGuardBeforeBiz) {
-        issues.push(`index business import without prior isCurrent() check: ${biz.map((b) => b.spec).join(',')}`);
+        issues.push(
+          `index business import without prior isCurrent() check: ${biz.map((b) => b.spec).join(',')}`,
+        );
       }
       break;
     }
@@ -279,7 +374,10 @@ function checkIndexColdStartOrder(sf: ts.SourceFile): string[] {
   return issues;
 }
 
-function analyzeAst(code: string, fileName: string): {
+function analyzeAst(
+  code: string,
+  fileName: string,
+): {
   readonly valueImports: string[];
   readonly valueExports: string[];
   readonly dynamicImports: string[];
@@ -296,7 +394,11 @@ function analyzeAst(code: string, fileName: string): {
       topLevelImportHolders.add(stmt.name.text);
     } else if (ts.isVariableStatement(stmt)) {
       for (const decl of stmt.declarationList.declarations) {
-        if (ts.isIdentifier(decl.name) && decl.initializer && subtreeContainsDynamicImport(decl.initializer)) {
+        if (
+          ts.isIdentifier(decl.name) &&
+          decl.initializer &&
+          subtreeContainsDynamicImport(decl.initializer)
+        ) {
           topLevelImportHolders.add(decl.name.text);
         }
       }
@@ -617,14 +719,21 @@ const hasBuiltDist = Boolean(distFiles['../dist/index.js']);
 
 describe('10 源码 AST 门禁与构建图冷启动门禁', () => {
   it('10.1 全仓源码通过零越权、零提前加载业务块、词法作用域与形参遮蔽校验', () => {
+    if (process.env['CI'])
+      expect(hasBuiltDist, 'CI must build before running the architecture gate').toBe(true);
     expect(Object.keys(files)).toContain('../src/core/createController.ts');
     expect(Object.keys(files)).toContain('../src/index.ts');
     expect(Object.keys(files).length).toBeGreaterThanOrEqual(20);
 
-    for (const [filePath, code] of Object.entries(files)) {
-      expect(auditFile(filePath, code), filePath).toEqual([]);
-    }
-  });
+    const entries = Object.entries(files);
+    const policies = auditProgram(entries.map(([path, source]) => ({ path, source })));
+    const failures: string[] = [];
+    entries.forEach(([filePath, code], index) => {
+      for (const issue of [...auditFile(filePath, code), ...policies[index]!])
+        failures.push(filePath + ' ' + issue);
+    });
+    expect(failures).toEqual([]);
+  }, 15000);
 
   it('10.2 门禁自检：全部入口/作用域/形参负例精确命中对应规则，且无害对照零误报（P1-12）', () => {
     const indexBase = files['../src/index.ts']!;
@@ -728,7 +837,7 @@ describe('10 源码 AST 门禁与构建图冷启动门禁', () => {
     expect(
       auditFile(
         '../src/ui/tabs/CleanerTab.tsx',
-        uiBase + "\nfunction g(s: Storage){ const { setItem } = s; setItem.bind(s); } void g;",
+        uiBase + '\nfunction g(s: Storage){ const { setItem } = s; setItem.bind(s); } void g;',
       ),
     ).toEqual([expect.stringContaining('destructure:setItem')]);
 
@@ -737,7 +846,7 @@ describe('10 源码 AST 门禁与构建图冷启动门禁', () => {
       auditFile(
         '../src/ui/tabs/CleanerTab.tsx',
         uiBase +
-          "\nfunction outerShadow(){ const cache = new Map<string, string>(); function reset(cache: Storage){ cache.clear(); } void cache; void reset; } void outerShadow;",
+          '\nfunction outerShadow(){ const cache = new Map<string, string>(); function reset(cache: Storage){ cache.clear(); } void cache; void reset; } void outerShadow;',
       ),
     ).toEqual([expect.stringContaining('prop:clear')]);
 
@@ -751,10 +860,11 @@ describe('10 源码 AST 门禁与构建图冷启动门禁', () => {
     ).toEqual([]);
   });
 
-  // 缺产物时显式标为 skipped（不静默标绿）；构建后全量验证静态 2 JS + ?qz_safe=1 精确 4 JS
+  // 缺产物时显式标为 skipped（不静默标绿）；构建后全量验证静态 2 JS + ?qz_safe=1 ≤4 JS
   it.skipIf(!hasBuiltDist)(
-    '10.3 生产构建产物冷启动图断言：dist/index.js 静态闭包 2 文件、?qz_safe=1 闭包精确 4 文件且零业务块',
+    '10.3 生产构建产物冷启动图断言：dist/index.js 静态闭包 2 文件、?qz_safe=1 闭包 ≤4 JS 且 gzip <5120 B、零业务/Preact，持久直通独立检查',
     () => {
+      const audit = JSON.parse(readFileSync(manifestPath, 'utf8')) as Record<string, Attribution>;
       const distMap = new Map<string, string>();
       for (const [k, v] of Object.entries(distFiles)) {
         distMap.set(k.replace(/^\.\.\/dist\//, ''), v);
@@ -768,7 +878,11 @@ describe('10 源码 AST 门禁与构建图冷启动门禁', () => {
         const staticSpecs: string[] = [];
         const dynamicSpecs: string[] = [];
         const walk = (n: ts.Node) => {
-          if (ts.isImportDeclaration(n) && ts.isStringLiteral(n.moduleSpecifier)) {
+          if (
+            (ts.isImportDeclaration(n) || ts.isExportDeclaration(n)) &&
+            n.moduleSpecifier &&
+            ts.isStringLiteral(n.moduleSpecifier)
+          ) {
             staticSpecs.push(n.moduleSpecifier.text);
           } else if (ts.isCallExpression(n) && n.expression.kind === ts.SyntaxKind.ImportKeyword) {
             const arg0 = n.arguments[0];
@@ -819,10 +933,470 @@ describe('10 源码 AST 门禁与构建图冷启动门禁', () => {
       }
 
       const safeFiles = [...safeVisited].sort();
-      expect(safeFiles).toHaveLength(4);
+      // These four owners are frozen. Any merge requires re-signing the attribution in budget.ts.
+      expect(safeFiles.length).toBe(4);
       for (const f of safeFiles) {
         expect(f).not.toMatch(/(?:shadowHost|viewport|mount|bootstrap1191|stHost|createController|preact)/i);
       }
+      expect(Object.keys(audit).sort()).toEqual([...distMap.keys()].sort());
+      const bytes = new Map<string, number>();
+      for (const [name, code] of distMap) {
+        // Use the exact on-disk bytes, not the possibly normalized ?raw text.
+        const buffer = readFileSync('dist/' + name);
+        expect(buffer.toString('utf8').replaceAll('\r\n', '\n')).toBe(code.replaceAll('\r\n', '\n'));
+        expect(createHash('sha256').update(buffer).digest('hex'), name).toBe(audit[name]?.sha256);
+        bytes.set(name, gzipSync(buffer).length);
+      }
+      const inventory = new Set<string>();
+      const edges = ['index.js'];
+      while (edges.length) {
+        const file = edges.pop()!;
+        if (inventory.has(file)) continue;
+        inventory.add(file);
+        const graph = parseJsImports(file);
+        const evidence = audit[file]!;
+        for (const [specs, targets] of [
+          [graph.staticSpecs, evidence.imports],
+          [graph.dynamicSpecs, evidence.dynamic],
+        ] as const) {
+          const resolved = specs.map((spec) => resolveRel(file, spec));
+          expect(new Set(resolved), file).toEqual(new Set(targets));
+          edges.push(...resolved);
+        }
+      }
+      expect(inventory).toEqual(new Set(distMap.keys()));
+      const url = assertBudget(safeFiles, audit, (f) => bytes.get(f)!);
+      const probe = dynamicSpecs.find((s) => /preflight-/.test(s));
+      expect(probe).toBeDefined();
+      const persisted = new Set(safeFiles);
+      const verifyGate = [resolveRel(indexChunkRel, probe!)];
+      while (verifyGate.length) {
+        const file = verifyGate.pop()!;
+        if (persisted.has(file)) continue;
+        persisted.add(file);
+        const { staticSpecs, dynamicSpecs: eager } = parseJsImports(file);
+        expect(eager, file).toEqual([]);
+        for (const spec of staticSpecs) verifyGate.push(resolveRel(file, spec));
+      }
+      const cold = assertBudget([...persisted], audit, (f) => bytes.get(f)!, 'persisted');
+      // Only preflight may import the host's own user.js. No shadow host / Preact before explicit open.
+      const normal = new Set(persisted);
+      const stack = dynamicSpecs
+        .filter((x) => !/shadowHost-/.test(x))
+        .map((x) => resolveRel(indexChunkRel, x));
+      while (stack.length) {
+        const file = stack.pop()!;
+        if (normal.has(file)) continue;
+        normal.add(file);
+        for (const dep of audit[file]!.imports) stack.push(dep);
+      }
+      for (const file of normal) {
+        for (const id of audit[file]!.modules) expect(id).not.toMatch(/preact|ui\/(?:shadowHost|App)\./i);
+      }
+      console.info(
+        'M1a URL JS',
+        safeFiles.map((f) => [f, bytes.get(f)]),
+        'gzip',
+        url,
+        '持久安全/配置异常 JS',
+        persisted.size,
+        'gzip',
+        cold,
+      );
     },
   );
+});
+
+const appPath = '../src/ui/App.tsx';
+const entryPath = '../src/index.ts';
+
+describe('10.4 桌面封版的 31 条拒绝、3 个对照和 Storage / 代次控制', () => {
+  it.each(legacy)('%s', (_name, kind, input, expected) => {
+    const file = kind === 'entry' ? entryPath : appPath;
+    const changed = mutate(files[file]!, input);
+    expect(changed).not.toEqual(files[file]);
+    const issues = auditFile(file, changed);
+    if (expected.length === 0) expect(issues).toEqual([]);
+    for (const rule of expected) expect(issues).toContainEqual(expect.stringContaining(rule));
+  });
+});
+
+// 一组延续生产路径的独立内存模块，以规则编号断言，不依赖其他违规或编译错误。
+const rootsPath = 'adapters/st/roots.ts';
+const historyPath = 'adapters/st/historyBridge.ts';
+const limitPath = 'adapters/st/truncationBridge.ts';
+const leasePath = 'adapters/st/streamingBridge.ts';
+const hubPath = 'kernel/domObserverHub.ts';
+const wrongPath = 'modules/perf/wrong.ts';
+const limit = `function setOnce(slider: HTMLInputElement, count: number) {
+  if (!port.valid()) return false;
+  slider.value = String(count);
+  slider.dispatchEvent(new Event('input', {bubbles:true}));
+}`;
+const lease = `type ChatSingleton = {scrollTop:(n:number)=>unknown};
+function installScrollLease(receiver: ChatSingleton, valid: () => boolean) {
+  if (!valid()) return null;
+  Object.defineProperty(receiver,'scrollTop',{value:wrapper,configurable:true});
+}`;
+const observe = `class Hub {
+  watch(root: HTMLElement) {
+    if (this.dead || root.id !== 'chat' || !root.isConnected || root.closest('#bg_tabs,template')) return;
+    const observer = new MutationObserver(run);
+    observer.observe(root, {childList:true,subtree:true});
+    return () => observer.disconnect();
+  }
+}`;
+const resolveRoot = `function chatRoot(doc:Document){
+  const el = doc.querySelector('body > #sheld > #chat');
+  return el?.isConnected && !el.closest('#bg_tabs,template') ? el : null;
+}`;
+const residual = `function adjust(root: HTMLElement, residual: number){
+  if (!port.valid() || port.root()!==root || !current()) return;
+  root.scrollTop += residual;
+}`;
+
+const watchRoots = `function watchRoots(doc:Document, onChange:()=>void) {
+  const observer = new MutationObserver(onChange);
+  for (const node of [doc.getElementById('bg_tabs'),chatRoot(doc)?.parentElement]) {
+    if(!node || !node.isConnected || node.ownerDocument!==doc || node===doc.body || node===doc.documentElement) continue;
+    observer.observe(node,{childList:true,subtree:node.id==='bg_tabs'});
+  }
+  return ()=>observer.disconnect();
+}`;
+const media = `function staticImage(image: HTMLImageElement, block: HTMLElement, valid: () => boolean) {
+  return { commitRelease(stamp:unknown){
+    if (!sameTarget(target,stamp) || !valid() || image.parentElement !== block) return false;
+    image.removeAttribute('src');
+  } };
+}`;
+
+const staticMedia = `async function prepare(valid:()=>boolean, url:URL) {
+  const check = new Image();
+  if (!valid()) return null;
+  check.src = url.href;
+}`;
+const earlyExit = `async function exitAndReloadRequired(ctx:HostContext, current:()=>boolean){
+  if (!current()) return false;
+  return await ctx.saveSettingsDebounced();
+}`;
+const bodyWatch = `function watchRoots(doc:Document, onChange:()=>void){
+  const observer=new MutationObserver(onChange);
+  observer.observe(doc.body,{childList:true});
+  return ()=>observer.disconnect();
+}`;
+const cases: readonly [string, string, string][] = [
+  [
+    'LIFETIME:listener',
+    wrongPath,
+    "const on=()=>{};window.addEventListener('load',on);/* window.removeEventListener('load',on); */",
+  ],
+  [
+    'LIFETIME:listener',
+    wrongPath,
+    "const on=()=>{};window.addEventListener('load',on,true);window.removeEventListener('load',on,false);",
+  ],
+  [
+    'LIFETIME:listener',
+    wrongPath,
+    "const a=new AbortController(),b=new AbortController();window.addEventListener('load',fn,{signal:a.signal}); b.abort()",
+  ],
+  ['LIFETIME:timer', wrongPath, 'const t=setTimeout(run,0); clearTimeout(other)'],
+  ['LIFETIME:timer', wrongPath, 'const t=setTimeout(run,0); /* clearTimeout(t) */'],
+  [
+    'LIFETIME:actions',
+    appPath,
+    'let old:unknown; function show(controller:LightBoatController){old=controller.actions}',
+  ],
+  ['LIFETIME:actions', appPath, 'const old = useRef(controller.actions);'],
+  [
+    'MUTATION:history-owner',
+    historyPath,
+    residual.replace('root.scrollTop += residual', 'root.scrollTop += 5'),
+  ],
+  [
+    'LIFETIME:limit-live',
+    limitPath,
+    limit.replace('!port.valid()', '!old.valid() || !port.valid() && false'),
+  ],
+  [
+    'LIFETIME:lease-live',
+    leasePath,
+    lease
+      .replace('valid: () => boolean', 'old: () => boolean')
+      .replace('if (!valid())', 'const valid=()=>true; if (!valid())'),
+  ],
+  [
+    'LIFETIME:root-watch',
+    rootsPath,
+    "function watchRoots(doc:Document) { const q=(node:Node)=>node instanceof Element && node.querySelector('#bg_tabs,#sheld,#chat') }",
+  ],
+  [
+    'BOUNDARY:root-owner',
+    rootsPath,
+    "function watchRoots(doc:Document) { const q=(node:Node)=>doc.querySelector('#bg_tabs,#sheld,#chat'); return ()=>observer.disconnect(); }",
+  ],
+  [
+    'BOUNDARY:root-file',
+    wrongPath,
+    "function watchRoots(doc:Document) { const q=(node:Node)=>node instanceof Element && node.querySelector('#bg_tabs,#sheld,#chat') }",
+  ],
+  ['OBSERVE:file', wrongPath, bodyWatch],
+  ['OBSERVE:root-owner', rootsPath, bodyWatch.replace('doc.body', 'doc.documentElement')],
+  ['OBSERVE:global', rootsPath, bodyWatch.replace('childList:true', 'childList:true,subtree:true')],
+  ['OBSERVE:root-owner', rootsPath, bodyWatch.replace('childList:true', 'attributes:true')],
+  ['LIFETIME:root-watch', rootsPath, bodyWatch.replace('observer.disconnect()', 'null')],
+  ['MUTATION:media-file', wrongPath, staticMedia],
+  [
+    'MUTATION:media-owner',
+    'adapters/st/cardBridge.ts',
+    staticMedia.replace('new Image()', "document.querySelector('iframe')!"),
+  ],
+  ['LIFETIME:media-live', 'adapters/st/cardBridge.ts', staticMedia.replace('!valid()', 'true')],
+  ['MUTATION:media-owner', wrongPath, 'function kill(frame:HTMLIFrameElement){frame.srcdoc="empty"}'],
+  [
+    'MUTATION:media-owner',
+    wrongPath,
+    "function kill(frame:HTMLIFrameElement){frame.setAttribute('srcdoc','empty')}",
+  ],
+  ['MUTATION:media-owner', wrongPath, 'function kill(root:HTMLElement){root.innerHTML=""}'],
+  ['DATA/WRITES:settings', wrongPath, earlyExit],
+  [
+    'DATA/WRITES:settings-owner',
+    'adapters/st/preflight.ts',
+    earlyExit.replace('ctx:HostContext', 'ctx:Window'),
+  ],
+  ['LIFETIME:settings-live', 'adapters/st/preflight.ts', earlyExit.replace('!current()', '!old()')],
+  ['DATA/WRITES:storage', wrongPath, "const v=localStorage.getItem('field');"],
+  ['MUTATION:network', wrongPath, 'const call = fetch.bind(window);'],
+  [
+    'OBSERVE:options',
+    'ui/viewport.ts',
+    'const doc=document; new MutationObserver(cb).observe(doc.body,{childList:true})',
+  ],
+  [
+    'OBSERVE:options',
+    'ui/viewport.ts',
+    'const doc=document; new MutationObserver(cb).observe(doc.head,{attributes:true})',
+  ],
+  ['OBSERVE:owner', 'ui/viewport.ts', 'new MutationObserver(cb).observe(document,{childList:true})'],
+  [
+    'OBSERVE:owner',
+    'ui/viewport.ts',
+    "new MutationObserver(cb).observe(document.getElementById('custom-style')!,{childList:true,subtree:true})",
+  ],
+  [
+    'OBSERVE:owner',
+    'ui/viewport.ts',
+    "function scopedElement(doc:Document,id:string){return doc.body} const doc=document; new MutationObserver(cb).observe(scopedElement(doc,'custom-style'),{childList:true,subtree:true})",
+  ],
+  [
+    'BOOT:dynamic',
+    'kernel/safeMode.ts',
+    "export function eager() {return import('../modules/perf/effects')}",
+  ],
+  [
+    'BOOT:dynamic',
+    'kernel/safeMode.ts',
+    "export function eager() {return import('../core/createController')}",
+  ],
+  [
+    'BOOT:preload',
+    'ui/safeEntry.ts',
+    "const tag='pre'+'load'; const link=document.createElement('link'); link.rel=tag;",
+  ],
+  ['BOUNDARY:root-dynamic', wrongPath, 'function select(id:string){return document.querySelector(id)}'],
+  ['BOUNDARY:root-file', wrongPath, "const q = document.querySelector; q('#chat')"],
+  ['OBSERVE:file', wrongPath, watchRoots],
+  ['OBSERVE:root-owner', rootsPath, watchRoots.replace('observe(node,', 'observe(doc.body,')],
+  ['LIFETIME:root-watch', rootsPath, watchRoots.replace('!node.isConnected', 'false')],
+  ['OBSERVE:root-owner', rootsPath, watchRoots.replace("node.id==='bg_tabs'", 'true')],
+  ['BOOT:dynamic', 'ui/safeEntry.ts', "void import('./shadowHost')"],
+  [
+    'LIFETIME:lease-release',
+    leasePath,
+    lease.replace(
+      'Object.defineProperty',
+      "Reflect.deleteProperty(receiver,'scrollTop'); Object.defineProperty",
+    ),
+  ],
+  ['MUTATION:lease-owner', leasePath, lease.replace('receiver: ChatSingleton', 'receiver: Window')],
+  [
+    'MUTATION:limit-owner',
+    limitPath,
+    limit.replace('slider: HTMLInputElement', 'slider: HTMLTextAreaElement'),
+  ],
+  [
+    'LIFETIME:limit-live',
+    limitPath,
+    limit
+      .replace('slider.value', 'await delayed(); slider.value')
+      .replace('function setOnce', 'async function setOnce'),
+  ],
+  ['LIFETIME:lease-live', leasePath, lease.replace('if (!valid())', 'if (stale && !valid())')],
+  ['BOUNDARY:root-file', wrongPath, "const selector='#chat'; document.querySelector(selector);"],
+  ['BOUNDARY:root-file', wrongPath, "const alias=document.getElementById.bind(document);alias('chat');"],
+  ['MUTATION:network', wrongPath, "const w = window; Reflect.get(w,'fe' + 'tch').call(w, '/');"],
+  ['MUTATION:network', wrongPath, "const {Reflect:R} = globalThis; R['set'](window,'fetch',wrapper);"],
+  ['MUTATION:network', wrongPath, "const call = fetch; call('/');"],
+  ['DATA/WRITES:message', wrongPath, 'const {assign} = Object; assign(msg, {swipes: []});'],
+  ['DATA/WRITES:message', wrongPath, 'const f = "is_system"; ({state: msg[f]} = row);'],
+  ['DATA/WRITES:message', wrongPath, 'msg.swipes.push("replace");'],
+  ['DATA/WRITES:message', wrongPath, 'chat[0].swipes[0] = "replace"'],
+  ['DATA/WRITES:message', wrongPath, 'chat[0] = {mes:"replace"};'],
+  ['DATA/WRITES:storage', wrongPath, 'function write(s: Storage) { s["x"] = "bad"; }'],
+  ['BOUNDARY:dynamic-key', appPath, 'function getHost(o: Window, k: string) {return Reflect.get(o, k)}'],
+  ['LIFETIME:style', wrongPath, 'const s=document.createElement("style"); document.head.append(s)'],
+  ['BOOT:side-effect', 'kernel/nextPreferences.ts', "import '../modules/perf/effects';"],
+  ['BOUNDARY:host', wrongPath, "import { defaultBindings } from '../../adapters/stHost'; defaultBindings();"],
+  ['MUTATION:media-file', wrongPath, media],
+  [
+    'MUTATION:media-owner',
+    'adapters/st/cardBridge.ts',
+    media.replace('image: HTMLImageElement', 'image: HTMLIFrameElement'),
+  ],
+  ['LIFETIME:media-live', 'adapters/st/cardBridge.ts', media.replace('!valid()', 'false')],
+  ['MUTATION:media-owner', 'adapters/st/cardBridge.ts', 'function bad(f: HTMLIFrameElement){f.remove()}'],
+  ['BOUNDARY:root-file', wrongPath, resolveRoot],
+  ['BOUNDARY:root-owner', rootsPath, resolveRoot.replace('doc.querySelector', 'foreign.querySelector')],
+  ['LIFETIME:root-live', rootsPath, resolveRoot.replace('el?.isConnected', 'true')],
+  ['MUTATION:limit-file', wrongPath, limit],
+  ['MUTATION:limit-owner', limitPath, limit.replace('slider.value', 'other.value')],
+  ['LIFETIME:limit-live', limitPath, limit.replace('!port.valid()', 'old.valid()')],
+  ['MUTATION:lease-file', wrongPath, lease],
+  ['MUTATION:lease-owner', leasePath, lease.replace("receiver,'scrollTop'", "document.body,'scrollTop'")],
+  ['LIFETIME:lease-live', leasePath, lease.replace('!valid()', '!old()')],
+  ['MUTATION:history-file', wrongPath, residual],
+  ['MUTATION:history-owner', historyPath, residual.replace('root.scrollTop', 'other.scrollTop')],
+  ['LIFETIME:history-live', historyPath, residual.replace('!port.valid()', 'old()')],
+  ['OBSERVE:file', wrongPath, observe],
+  ['OBSERVE:owner', hubPath, observe.replace('observe(root,', 'observe(document.body,')],
+  ['LIFETIME:observer-live', hubPath, observe.replace('!root.isConnected', 'false')],
+  [
+    'OBSERVE:global',
+    hubPath,
+    'const {body}=document; const flags={subtree:true}; new MutationObserver(cb).observe(body,{childList:true,...flags})',
+  ],
+  [
+    'OBSERVE:global',
+    hubPath,
+    'const doc = document; const opts={subtree:true}; new MutationObserver(cb).observe(doc.documentElement,opts)',
+  ],
+  [
+    'OBSERVE:unknown',
+    hubPath,
+    'function unsafe(el:Node,opts:MutationObserverInit){new MutationObserver(cb).observe(el,opts)}',
+  ],
+  ['MUTATION:network', wrongPath, "const w=window; const k='fe'+'tch'; w[k]=replacement;"],
+  ['MUTATION:network', wrongPath, "const {defineProperty: def}=Object; def(window,'fetch',{value:f});"],
+  ['MUTATION:network', wrongPath, "Reflect.set.apply(Reflect, [globalThis, 'fetch', f]);"],
+  ['MUTATION:network', wrongPath, "const {fetch:send}=window; void send('/path')"],
+  ['MUTATION:shared', wrongPath, "const fn=jQuery['fn']; Object.assign(fn,{slideUp:noop});"],
+  ['MUTATION:shared', wrongPath, "const p=Element['prototype']; Reflect.set(p,'scrollTop',wrapper);"],
+  ['MUTATION:shared', wrongPath, 'hljs.highlightElement = run;'],
+  ['DATA/WRITES:message', wrongPath, "const field='is_'+'system';msg[field] = false;"],
+  ['DATA/WRITES:message', wrongPath, "Object.defineProperties(msg,{mes:{value:''}})"],
+  ['DATA/WRITES:message', wrongPath, "Reflect.set(msg, 'swipes', [])"],
+  ['DATA/WRITES:save', wrongPath, 'const {saveChat: run} = ctx; void run()'],
+  ['DATA/WRITES:events', wrongPath, 'bus.emit(types.MESSAGE_RECEIVED,5);'],
+  ['DATA/WRITES:events', wrongPath, "ctx['updateMessageBlock'](i,m);"],
+  ['DATA/WRITES:storage', 'engines/cleaner/lsInspector.ts', "function f(s:Storage){s['clear']()}"],
+  ['DATA/WRITES:host', wrongPath, 'const {executeSlashCommandsWithOptions: exec}=ctx; exec(cmd)'],
+  ['BOUNDARY:host', wrongPath, 'const {SillyTavern:host} = window; host.getContext()'],
+  ['BOUNDARY:host', wrongPath, "const j = window['$']; j._data(doc);"],
+  ['BOUNDARY:dynamic-key', appPath, 'function f(k:string){return Reflect.get(window,k)}'],
+  ['BOUNDARY:dynamic-key', appPath, 'function f(w:Window, k:string){return w[k as keyof Window]}'],
+  ['BOUNDARY:import', wrongPath, "export {mountLightBoatEntries as mount} from '../../ui/mount'"],
+  ['BOUNDARY:import', 'ui/view.ts', "import {StHost as H} from '../adapters/stHost'"],
+  ['BOUNDARY:m1b', 'adapters/st/regexBridge.ts', 'export const all = true;'],
+  ['BOOT:side-effect', 'ui/safeEntry.ts', "import '../core/createController';"],
+  ['BOOT:dynamic', 'kernel/safeMode.ts', 'export async function inject(name:string){await import(name)}'],
+  ['BOOT:preload', 'ui/safeEntry.ts', "const link=document.createElement('link'); link.rel='modulepreload'"],
+  ['LIFETIME:listener', wrongPath, "function run(){window.addEventListener('keydown', () => capture())}"],
+  ['LIFETIME:timer', wrongPath, 'function run(){setInterval(refresh,50)}'],
+  ['LIFETIME:timer', wrongPath, 'function run(){setTimeout(refresh,50)}'],
+];
+
+describe('10.5 新能力只授予指定文件、指定接收者和当前生命周期', () => {
+  const findings = auditProgram(
+    cases.map(([, file, source]) => ({
+      path: file.startsWith('..') ? file : '../src/' + file,
+      source,
+    })),
+    true,
+  );
+  it.each(cases.map(([rule, path], index) => [rule, path, findings[index]!] as const))(
+    '%s / %s / %#',
+    (rule, _path, issues) => {
+      expect(issues.map((issue) => issue.split(' @')[0])).toContain(rule);
+    },
+  );
+});
+
+describe('10.6 冷闭包反例，伪装分块、gzip 边界与额外静态边', () => {
+  const trusted = ['index.js', 'chunks/index-a.js', 'chunks/safeEntry-b.js', 'chunks/roots-c.js'];
+  const proof = (module: string): Attribution => ({
+    modules: [module],
+    sha256: createHash('sha256').update('').digest('hex'),
+    imports: [],
+    dynamic: [],
+  });
+  const sample = {
+    'index.js': proof('src/index.ts'),
+    'chunks/index-a.js': proof('src/kernel/safeMode.ts'),
+    'chunks/safeEntry-b.js': proof('src/ui/safeEntry.ts'),
+    'chunks/roots-c.js': proof('src/adapters/st/roots.ts'),
+  };
+  it('只收唯一分块字节，不允许边界等于 5120 B 或新增第五块', () => {
+    const missing = { ...sample, 'index.js': { ...sample['index.js'], imports: ['extra.js'] } };
+    expect(() => assertBudget(trusted, missing, () => 1)).toThrow('BUDGET:edge');
+    expect(assertBudget([...trusted, ...trusted], sample, () => 100)).toBe(400);
+    expect(() => assertBudget(trusted, sample, () => 1280)).toThrow('BUDGET:gzip');
+    expect(() => assertBudget([...trusted, 'shared.js'], sample, () => 1)).toThrow('BUDGET:count');
+  });
+  it('共享块偷偷合入 Preact、业务或预取，即使 4 个 JS 也失败', () => {
+    for (const module of [
+      'node_modules/preact/dist/preact.module.js',
+      'src/core/createController.ts',
+      '\0vite/preload-helper.js',
+    ]) {
+      const forged = { ...sample, 'chunks/roots-c.js': proof(module) };
+      expect(() => assertBudget(trusted, forged, () => 1)).toThrow('BUDGET:module');
+    }
+  });
+});
+
+describe('10.7 热启动授权不可混入异常或延迟路径', () => {
+  it.each([
+    ['正向强制早退被取反', 'if (forced(search) ||', 'if (!forced(search) ||', 'BOOT:forced-condition'],
+    ['开发态绕过持久安全', 'if (gate.kind !==', 'if (gate.kind ===', 'BOOT:preflight'],
+    [
+      '门前预载 mount',
+      'const gate = await',
+      "void import('./ui/mount'); const gate = await",
+      'BOOT:preflight-order',
+    ],
+    [
+      '正常态预载面板',
+      'const panel = createEntryService',
+      "void import('./ui/shadowHost'); const panel = createEntryService",
+      'BOOT:panel-lazy',
+    ],
+    [
+      '假代次守卫',
+      'if (!isCurrent()) return fullTeardown;',
+      'if (isCurrent()) return fullTeardown;',
+      'BOOT:epoch',
+    ],
+    [
+      '异常路径错误调用业务',
+      'const unmountCard = mountColdSafeRecoveryCard(recovery, doc);',
+      'void bootLightBoat(load,search);\n        const unmountCard = mountColdSafeRecoveryCard(recovery, doc);',
+      'BOOT:business-call',
+    ],
+  ])('%s', (_name, old, replacement, rule) => {
+    const raw = files[entryPath]!;
+    const mutant = raw.replace(old, replacement);
+    expect(mutant).not.toBe(raw);
+    expect(auditFile(entryPath, mutant)).toContainEqual(expect.stringContaining(rule));
+  });
 });

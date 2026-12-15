@@ -58,3 +58,5 @@ export function readPreferences(read: () => unknown): HostPreferenceState {
     };
   }
 }
+
+export { nextKey, nextDefaults, parseNext, keep, theme, preset, feature } from './nextPreferences';

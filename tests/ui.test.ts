@@ -1,6 +1,14 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { createShadowPanelHost } from '../src/ui/shadowHost';
 import { ENTRY_CARD_ID, mountLightBoatEntries, OWNER_ATTR, WAND_ITEM_ID } from '../src/ui/mount';
+import { mountColdSafeRecoveryCard } from '../src/ui/safeEntry';
+import {
+  DARK_THEME,
+  HIGH_CONTRAST_THEME,
+  LIGHT_THEME,
+  verifyThemeContrast,
+  WARM_THEME,
+} from '../src/ui/themeChameleon';
 import {
   contrastRatio,
   measureViewport,
@@ -38,6 +46,7 @@ describe('UI 视口断点、探针与 #custom-style 监听及主题 WCAG 对比�
 
   it('11.2 主题探测与配色对比度校验：#bg1 渐变与 #999999 兜底 + 主按钮默认与悬停均 >= 4.5:1（P1-08）', () => {
     const fakeDoc = document.implementation.createHTMLDocument();
+    fakeDoc.body.innerHTML='<div id="bg_tabs"><div id="bg1"></div></div>';
     const bg1 = fakeDoc.createElement('div');
     bg1.id = 'bg1';
     fakeDoc.body.appendChild(bg1);
@@ -76,6 +85,23 @@ describe('UI 视口断点、探针与 #custom-style 监听及主题 WCAG 对比�
       '.lb-btn:not([data-variant="primary"]):not([data-variant="danger"]):not([data-variant="ghost"]):hover:not(:disabled)',
     );
     expect(LIGHTBOAT_SHADOW_CSS).toContain('background: var(--lb-accent-hover, var(--lb-accent))');
+  });
+
+  it('重复背景树伪造带 owner 的同名面板，打开、关闭都不能删掉它',()=>{
+    const f=fixture(), c=f.create();
+    const fake=document.createElement('div');
+    fake.id='bg_tabs';
+    fake.innerHTML='<div id="st-lightboat-modal-host" data-st-lightboat-owner="1"></div>';
+    document.body.prepend(fake);
+    const decoy=fake.firstElementChild!;
+    const panel=createShadowPanelHost(c,window,document);
+    try{
+      panel.open();
+      expect(panel.isOpen()).toBe(true);
+      expect(document.querySelector('body > #st-lightboat-modal-host')?.shadowRoot).toBeTruthy();
+      panel.close();
+      expect(fake.firstElementChild).toBe(decoy);
+    } finally {panel.destroy();fake.remove();c.destroy();}
   });
 
   it('11.3 模拟探针测量与动态监听：覆盖 html style 变更及 #custom-style 已存在/后创建/替换/清空（P1-06）', async () => {
@@ -594,35 +620,54 @@ describe('设置卡直通、魔棒单项降级与启动前冻结中止', () => {
 
     const settings = document.createElement('div');
     settings.id = 'extensions_settings2';
-    document.body.appendChild(settings);
+    const button = document.createElement('div');
+    button.id = 'extensions-settings-button';
+    const block = document.createElement('div');
+    block.id = 'rm_extensions_block';
+    button.append(block);
+    block.append(settings);
+    document.body.appendChild(button);
 
     const mounted = mountLightBoatEntries({ controller: c, panel, doc: document, win: window });
-    const cardShadow = document.getElementById(ENTRY_CARD_ID)!.shadowRoot!;
-    Array.from(cardShadow.querySelectorAll('button'))
+    const drawer = document.getElementById(ENTRY_CARD_ID)!;
+    expect(drawer.shadowRoot).toBeNull();
+    expect(drawer.classList.contains('inline-drawer')).toBe(true);
+    expect(drawer.querySelector('.inline-drawer-toggle.inline-drawer-header')).not.toBeNull();
+    expect(drawer.querySelector('.inline-drawer-icon')?.classList.contains('down')).toBe(true);
+
+    Array.from(drawer.querySelectorAll('button'))
       .find((b) => b.textContent?.trim() === '安全直通')!
       .click();
-    Array.from(cardShadow.querySelectorAll('button'))
+    Array.from(drawer.querySelectorAll('button'))
       .find((b) => b.textContent?.trim() === '确认进入安全直通')!
       .click();
     await flush(20);
 
     expect(c.mode).toBe('persisted_safe');
-    expect(cardShadow.textContent).toContain('仅在本页生效');
-    expect(cardShadow.textContent).not.toContain('持久安全直通已生效');
+    expect(drawer.querySelector('.inline-drawer-icon')?.classList.contains('up')).toBe(true);
+    expect((drawer.querySelector('.inline-drawer-content') as HTMLElement).style.display).toBe('block');
+    expect(drawer.textContent).toContain('仅在本页生效');
+    expect(drawer.textContent).not.toContain('持久安全直通已生效');
 
     mounted.unmount();
     panel.destroy();
     c.destroy();
   });
 
-  it('11.11 P1-11 魔棒拒绝 appendChild 时设置卡仍可打开面板；首次等待前冻结不误挂且旧清理不删新实例', async () => {
+  it('11.11 P1-11 魔棒拒绝 appendChild 时设置抽屉仍可打开面板；首次等待前冻结不误挂且旧清理不删新实例', async () => {
     const f = fixture();
     const c = f.create({ document });
     const panel = createShadowPanelHost(c, window, document);
 
     const settings = document.createElement('div');
     settings.id = 'extensions_settings2';
-    document.body.appendChild(settings);
+    const button = document.createElement('div');
+    button.id = 'extensions-settings-button';
+    const block = document.createElement('div');
+    block.id = 'rm_extensions_block';
+    button.append(block);
+    block.append(settings);
+    document.body.appendChild(button);
 
     const badWand = document.createElement('div');
     badWand.id = 'extensionsMenu';
@@ -635,8 +680,8 @@ describe('设置卡直通、魔棒单项降级与启动前冻结中止', () => {
     expect(mounted.settingsCardMounted).toBe(true);
     expect(mounted.wandItemMounted).toBe(false);
 
-    const cardShadow = document.getElementById(ENTRY_CARD_ID)!.shadowRoot!;
-    Array.from(cardShadow.querySelectorAll('button'))
+    const drawer = document.getElementById(ENTRY_CARD_ID)!;
+    Array.from(drawer.querySelectorAll('button'))
       .find((b) => b.textContent?.trim() === '打开轻舟面板')!
       .click();
     await flush(20);
@@ -668,5 +713,290 @@ describe('设置卡直通、魔棒单项降级与启动前冻结中止', () => {
     Object.defineProperty(finalHide, 'persisted', { value: false });
     window.dispatchEvent(finalHide);
     expect(document.getElementById(ENTRY_CARD_ID)).toBeNull();
+  });
+
+  it('11.12 A2 原生抽屉 Enter 防双击、冷壳自动展开、变色龙四态对比度与 FluidityTab 档位联动', async () => {
+    // 1. 变色龙内置四态 + 暖棕羊皮纸宿主自动混合全部通过 WCAG 4.5:1 / 3:1
+    expect(verifyThemeContrast(DARK_THEME)).toBe(true);
+    expect(verifyThemeContrast(WARM_THEME)).toBe(true);
+    expect(verifyThemeContrast(LIGHT_THEME)).toBe(true);
+    expect(verifyThemeContrast(HIGH_CONTRAST_THEME)).toBe(true);
+
+    const warmDoc = document.implementation.createHTMLDocument();
+    const warmWin = {
+      getComputedStyle: (el: Element) => {
+        if (el === warmDoc.documentElement) {
+          return {
+            getPropertyValue: (k: string) =>
+              k === '--SmartThemeBlurTintColor'
+                ? 'rgba(204, 178, 144, 0.85)'
+                : k === '--SmartThemeBodyColor'
+                  ? '#2b1e12'
+                  : k === '--SmartThemeQuoteColor'
+                    ? '#8a5220'
+                    : '',
+          };
+        }
+        return { backgroundColor: 'rgb(218, 198, 170)', backgroundImage: 'none', getPropertyValue: () => '' };
+      },
+    } as unknown as Window;
+
+    const autoWarm = resolveHostTheme(warmWin, warmDoc, 'auto');
+    expect(autoWarm.tone).toBe('light');
+    expect(autoWarm.fallbackApplied).toBe(false);
+    expect(verifyThemeContrast(autoWarm)).toBe(true);
+    expect(autoWarm.surfaceBg).not.toBe('#ffffff');
+    expect(autoWarm.surfaceBg).not.toBe('#f8fafc');
+
+    // 2. 模拟 ST keyboard.js 对 document 监听 Enter 调 .click()：自有 menu_button 局部阻断冒泡，绝不 0->2
+    const settings = document.createElement('div');
+    settings.id = 'extensions_settings2';
+    const topBtn = document.createElement('div');
+    topBtn.id = 'extensions-settings-button';
+    const block = document.createElement('div');
+    block.id = 'rm_extensions_block';
+    topBtn.append(block);
+    block.append(settings);
+    document.body.appendChild(topBtn);
+
+    const stKeyboardSpy = vi.fn();
+    const onDocEnter = (e: KeyboardEvent) => {
+      if (e.key === 'Enter' && (e.target as HTMLElement | null)?.classList?.contains('menu_button')) {
+        stKeyboardSpy();
+      }
+    };
+    document.addEventListener('keydown', onDocEnter);
+
+    const f = fixture();
+    const c = f.create({ document });
+    const panel = createShadowPanelHost(c, window, document);
+    const mounted = mountLightBoatEntries({ controller: c, panel, doc: document, win: window });
+
+    const openBtn = Array.from(document.getElementById(ENTRY_CARD_ID)!.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === '打开轻舟面板',
+    )!;
+    const enterEv = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    openBtn.dispatchEvent(enterEv);
+    expect(stKeyboardSpy).not.toHaveBeenCalled();
+
+    const repeatEv = new KeyboardEvent('keydown', {
+      key: 'Enter',
+      repeat: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    openBtn.dispatchEvent(repeatEv);
+    expect(repeatEv.defaultPrevented).toBe(true);
+
+    // 3. 打开主面板，验证 FluidityTab 切档（均衡 -> 极速）、releaseMedia 不自动勾选、主题实时同步
+    openBtn.click();
+    await flush(25);
+    const hostEl = document.getElementById('st-lightboat-modal-host')!;
+    const shadow = hostEl.shadowRoot!;
+
+    Array.from(shadow.querySelectorAll<HTMLButtonElement>('.lb-preset-card'))
+      .find((b) => b.textContent?.includes('极速'))!
+      .click();
+    await flush(30);
+    expect(state(c).fluidity.perf.preferences.perfPreset).toBe('aggressive');
+    expect(state(c).fluidity.perf.preferences.coverCards).toBe(true);
+    expect(state(c).fluidity.perf.preferences.releaseMedia).toBe(false);
+
+    Array.from(shadow.querySelectorAll<HTMLButtonElement>('.lb-seg-btn'))
+      .find((b) => b.textContent?.trim() === '温润羊皮纸')!
+      .click();
+    await flush(30);
+    expect(state(c).fluidity.perf.preferences.themeMode).toBe('warm');
+    expect(hostEl.getAttribute('data-theme-mode')).toBe('warm');
+    expect(hostEl.style.getPropertyValue('--lb-surface')).toBe(WARM_THEME.surfaceBg);
+
+    document.removeEventListener('keydown', onDocEnter);
+    mounted.unmount();
+    panel.destroy();
+    c.destroy();
+
+    // 4. 冷启动原生抽屉自动展开（无 shadowRoot、up 图标、display:block）
+    const unmountCold = mountColdSafeRecoveryCard(
+      { kind: 'url_forced_safe_only', getRecoveryInstructions: () => '强制直通提示' },
+      document,
+    );
+    const coldDrawer = document.getElementById(ENTRY_CARD_ID)!;
+    expect(coldDrawer.shadowRoot).toBeNull();
+    expect(coldDrawer.classList.contains('inline-drawer')).toBe(true);
+    expect(coldDrawer.querySelector('.inline-drawer-icon')?.classList.contains('up')).toBe(true);
+    expect((coldDrawer.querySelector('.inline-drawer-content') as HTMLElement).style.display).toBe('block');
+    expect((coldDrawer.querySelector('.inline-drawer-header') as HTMLElement).style.minHeight).toBe('44px');
+    unmountCold();
+    expect(document.getElementById(ENTRY_CARD_ID)).toBeNull();
+  });
+
+  it('11.13 Round 3 UI 返工回归：P1-03/04/05/06/07/08 与 P2-01 全闭环验证', async () => {
+    // P1-06：#d4d4d4 自动无图底必须通过 accent/surface >= 4.5，且暗色/高对比开关圆点对轨道均 >= 3.0
+    const grayDoc = document.implementation.createHTMLDocument();
+    const grayWin = {
+      getComputedStyle: (el: Element) => {
+        if (el === grayDoc.documentElement) {
+          return {
+            getPropertyValue: (k: string) =>
+              k === '--SmartThemeBlurTintColor' ? '#d4d4d4' : k === '--SmartThemeBodyColor' ? '#111111' : '',
+          };
+        }
+        return { backgroundColor: 'rgb(212, 212, 212)', backgroundImage: 'none', getPropertyValue: () => '' };
+      },
+    } as unknown as Window;
+    const grayTheme = resolveHostTheme(grayWin, grayDoc, 'auto');
+    expect(verifyThemeContrast(grayTheme)).toBe(true);
+    expect(
+      contrastRatio(parseCssColor(grayTheme.accent)!, parseCssColor(grayTheme.surfaceBg)!),
+    ).toBeGreaterThanOrEqual(4.5);
+
+    for (const palette of [DARK_THEME, WARM_THEME, LIGHT_THEME, HIGH_CONTRAST_THEME]) {
+      expect(verifyThemeContrast(palette)).toBe(true);
+      expect(
+        contrastRatio(parseCssColor(palette.switchThumbOn)!, parseCssColor(palette.accent)!),
+      ).toBeGreaterThanOrEqual(3.0);
+      expect(
+        contrastRatio(parseCssColor(palette.switchThumbOff)!, parseCssColor(palette.switchTrackOff)!),
+      ).toBeGreaterThanOrEqual(3.0);
+    }
+
+    // 搭设顶栏 + 扩展抽屉 + 魔棒容器
+    const topBtn = document.createElement('div');
+    topBtn.id = 'extensions-settings-button';
+    const topToggle = document.createElement('div');
+    topToggle.className = 'drawer-toggle';
+    const topIcon = document.createElement('div');
+    topIcon.className = 'drawer-icon';
+    topIcon.tabIndex = 0;
+    topToggle.append(topIcon);
+    const block = document.createElement('div');
+    block.id = 'rm_extensions_block';
+    const settings = document.createElement('div');
+    settings.id = 'extensions_settings2';
+    block.append(settings);
+    topBtn.append(topToggle, block);
+    const wandMenu = document.createElement('div');
+    wandMenu.id = 'extensionsMenu';
+    document.body.append(topBtn, wandMenu);
+
+    const f = fixture();
+    const c = f.create({ document });
+    const panel = createShadowPanelHost(c, window, document);
+    const mounted = mountLightBoatEntries({ controller: c, panel, doc: document, win: window });
+
+    const drawer = document.getElementById(ENTRY_CARD_ID)!;
+    const header = drawer.querySelector<HTMLElement>('.inline-drawer-header')!;
+    const icon = drawer.querySelector<HTMLElement>('.inline-drawer-icon')!;
+    const safeBtn = Array.from(drawer.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === '安全直通',
+    )!;
+    const openBtn = Array.from(drawer.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === '打开轻舟面板',
+    )!;
+
+    // P1-07：局部样式保证抽屉标题 >=44px
+    expect(drawer.querySelector('style')?.textContent).toContain('min-block-size: 44px');
+
+    // P1-03：图标长按 repeat 不二次冒泡；首击交宿主翻转后 aria-expanded 同步；isComposing Enter 不误开确认栏
+    let hostToggleCount = 0;
+    const onDocKey = (e: KeyboardEvent) => {
+      if (e.target === icon && e.key === 'Enter') {
+        hostToggleCount++;
+        icon.classList.toggle('down');
+        icon.classList.toggle('up');
+      } else if (e.target === safeBtn && e.key === 'Enter') {
+        safeBtn.click();
+      }
+    };
+    document.addEventListener('keydown', onDocKey);
+
+    icon.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    icon.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true }),
+    );
+    await flush(10);
+    expect(hostToggleCount).toBe(1);
+    expect(header.getAttribute('aria-expanded')).toBe('true');
+    // 真实可信点击在宿主 document 委托前可能已有微任务检查点。
+    header.click();
+    await Promise.resolve();
+    icon.classList.replace('up', 'down');
+    await flush(10);
+    expect(header.getAttribute('aria-expanded')).toBe('false');
+    expect(icon.getAttribute('aria-expanded')).toBe('false');
+
+    safeBtn.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true, cancelable: true }),
+    );
+    await flush(10);
+    expect(drawer.querySelector('.st-lb-drawer-confirm')?.getAttribute('data-open')).toBeNull();
+    document.removeEventListener('keydown', onDocKey);
+
+    // P2-01：状态内容未变时折叠抽屉零冗余 DOM 变更
+    let domWrites = 0;
+    const mo = new MutationObserver((records) => {
+      domWrites += records.length;
+    });
+    mo.observe(drawer, { childList: true, subtree: true, characterData: true });
+    business(c).refreshContextSnapshot();
+    business(c).refreshHostTruncation();
+    await flush(15);
+    expect(domWrites).toBe(0);
+    mo.disconnect();
+
+    // P1-04（1）：打开面板，隐藏扩展抽屉块模拟鼠标操作后 ST 自动收起抽屉，按 Esc 还焦至顶栏开关而非 BODY
+    openBtn.click();
+    await flush(25);
+    const shadow = document.getElementById('st-lightboat-modal-host')!.shadowRoot!;
+
+    // P1-04（2）：异步切档期按钮用 aria-disabled 不失焦（焦点停留在点击的按钮上而非 BODY）
+    const slowSave = deferred<void>();
+    f.ctx.saveSettingsDebounced = () => slowSave.promise;
+    const aggressiveBtn = Array.from(shadow.querySelectorAll<HTMLButtonElement>('.lb-preset-card')).find(
+      (b) => b.textContent?.includes('极速'),
+    )!;
+    aggressiveBtn.focus();
+    aggressiveBtn.click();
+    await flush(15);
+    expect(aggressiveBtn.disabled).toBe(false);
+    expect(shadow.activeElement).toBe(aggressiveBtn);
+    slowSave.resolve(undefined);
+    await flush(25);
+
+    // P1-08：未托管时点击恢复默认明确说明当前未托管宿主首屏加载量
+    Array.from(shadow.querySelectorAll('button'))
+      .find((b) => b.textContent?.includes('恢复默认') || b.textContent?.includes('默认'))!
+      .click();
+    await flush(20);
+    expect(shadow.querySelector('.lb-dialog')?.textContent).toContain('当前未托管宿主首屏加载量');
+    Array.from(shadow.querySelectorAll('button'))
+      .find((b) => b.textContent === '取消')!
+      .click();
+    await flush(15);
+
+    block.style.display = 'none';
+    shadow
+      .querySelector<HTMLElement>('.lb-overlay')!
+      .dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, composed: true }));
+    await flush(20);
+    expect(panel.isOpen()).toBe(false);
+    expect(document.activeElement).toBe(topIcon);
+
+    // P1-05：页内进入持久直通后，隐藏/禁用打开按钮、撤除魔棒菜单项并转焦恢复入口
+    block.style.display = '';
+    safeBtn.click();
+    Array.from(drawer.querySelectorAll('button'))
+      .find((b) => b.textContent?.trim() === '确认进入安全直通')!
+      .click();
+    await flush(25);
+    expect(c.mode).toBe('persisted_safe');
+    expect(openBtn.hidden).toBe(true);
+    expect(openBtn.disabled).toBe(true);
+    expect(document.getElementById(WAND_ITEM_ID)).toBeNull();
+    expect(document.activeElement).toBe(safeBtn);
+
+    mounted.unmount();
+    panel.destroy();
+    c.destroy();
   });
 });

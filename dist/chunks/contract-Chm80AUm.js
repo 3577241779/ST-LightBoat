@@ -1,7 +1,7 @@
 const e = Object.freeze({
   displayName: "轻舟",
   extensionName: "ST-LightBoat",
-  version: "0.1.0",
+  version: "0.2.0-rc",
   schemaVersion: 1,
   prefix: "st-lightboat",
   settingsKey: "st_lightboat",

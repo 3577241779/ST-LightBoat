@@ -1,16 +1,19 @@
+import { settingsRoot, scopedElement } from '../adapters/st/roots';
+import type { EntryService } from '../types/perfPorts';
+export { createEntryService } from '../core/entryService';
 import type { LightBoatController, LightBoatState } from '../types/contract';
 import { LIGHTBOAT_META } from '../types/contract';
 import { formatError, formatPersistenceStatus } from './copy';
+import { DRAWER_ENTRY_ID, DRAWER_OWNER_ATTR, mountNativeDrawerEntry } from './drawerEntry';
 import type { ShadowPanelHandle } from './shadowHost';
-import { resolveHostTheme, themeToCssVars } from './viewport';
 
-export const ENTRY_CARD_ID = `${LIGHTBOAT_META.prefix}-entry-card`;
+export const ENTRY_CARD_ID = DRAWER_ENTRY_ID;
 export const WAND_ITEM_ID = `${LIGHTBOAT_META.prefix}-wand-item`;
-export const OWNER_ATTR = `data-${LIGHTBOAT_META.prefix}-owner`;
+export const OWNER_ATTR = DRAWER_OWNER_ATTR;
 
 export interface MountEntriesOptions {
   readonly controller: LightBoatController;
-  readonly panel: ShadowPanelHandle;
+  readonly panel: ShadowPanelHandle | EntryService;
   readonly doc?: Document;
   readonly win?: Window;
 }
@@ -21,26 +24,125 @@ export interface MountedEntriesHandle {
   unmount(): void;
 }
 
-function modeBadgeInfo(state: LightBoatState): { readonly label: string; readonly warn: boolean } {
-  switch (state.mode) {
-    case 'normal':
-      return { label: '运行中', warn: false };
-    case 'persisted_safe':
-      return {
-        label: state.persistenceStatus === 'save_rejected_page_only' ? '安全直通（仅本页）' : '安全直通',
-        warn: true,
-      };
-    case 'url_forced_safe':
-      return { label: 'URL 强制直通', warn: true };
-    case 'config_safe':
-      return { label: '配置只读保护', warn: true };
-    case 'destroyed':
-      return { label: '已停止', warn: true };
+const DRAWER_SCOPED_CSS = `
+#${DRAWER_ENTRY_ID} > .inline-drawer-toggle.inline-drawer-header {
+  min-block-size: 44px;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  box-sizing: border-box;
+}
+#${DRAWER_ENTRY_ID} > .inline-drawer-toggle.inline-drawer-header > .inline-drawer-icon {
+  min-width: 44px;
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+#${DRAWER_ENTRY_ID} .st-lb-drawer-head-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+#${DRAWER_ENTRY_ID} .st-lb-drawer-status {
+  font-size: 11.5px;
+  font-weight: 500;
+  opacity: 0.85;
+}
+#${DRAWER_ENTRY_ID} .st-lb-drawer-status[data-warn="1"] {
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+#${DRAWER_ENTRY_ID} .st-lb-drawer-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 6px 2px 4px;
+}
+#${DRAWER_ENTRY_ID} .st-lb-drawer-summary {
+  font-size: 12px;
+  opacity: 0.85;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+#${DRAWER_ENTRY_ID} .st-lb-drawer-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+#${DRAWER_ENTRY_ID} .st-lb-drawer-btn {
+  flex: 1 1 120px;
+  min-height: 44px;
+  padding: 0 12px;
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+}
+#${DRAWER_ENTRY_ID} .st-lb-drawer-btn:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+#${DRAWER_ENTRY_ID} .st-lb-drawer-confirm {
+  display: none;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid currentColor;
+  font-size: 12px;
+  line-height: 1.45;
+}
+#${DRAWER_ENTRY_ID} .st-lb-drawer-confirm[data-open="1"] {
+  display: flex;
+}
+#${DRAWER_ENTRY_ID} .st-lb-drawer-notice {
+  display: none;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid currentColor;
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+#${DRAWER_ENTRY_ID} .st-lb-drawer-notice[data-show="1"] {
+  display: block;
+}
+`;
+
+function isAncestorChainVisible(el: HTMLElement, win: Window): boolean {
+  if (!el.isConnected || el.hidden || el.hasAttribute('disabled')) return false;
+  let cur: HTMLElement | null = el;
+  while (cur) {
+    if (cur.hidden || (cur as HTMLElement & { inert?: boolean }).inert) return false;
+    const st = win.getComputedStyle(cur);
+    if (st.display === 'none' || st.visibility === 'hidden') return false;
+    cur = cur.parentElement;
   }
+  const hasLayout =
+    typeof win.innerWidth === 'number' &&
+    win.innerWidth > 0 &&
+    typeof el.getClientRects === 'function' &&
+    el.ownerDocument.body.getBoundingClientRect().width > 0;
+  if (hasLayout) {
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return false;
+  }
+  return true;
 }
 
 export function mountLightBoatEntries(options: MountEntriesOptions): MountedEntriesHandle {
   const { controller, panel, doc = document, win = window } = options;
+  const entryService = 'openPanel' in panel ? panel : null;
+  const open = (target: Parameters<ShadowPanelHandle['open']>[0]) => {
+    if (entryService) void entryService.openPanel(target);
+    else (panel as ShadowPanelHandle).open(target);
+  };
   const cleanups: Array<() => void> = [];
 
   let settingsCardMounted = false;
@@ -56,324 +158,41 @@ export function mountLightBoatEntries(options: MountEntriesOptions): MountedEntr
     }
   };
 
-  // 1. 扩展设置页入口卡（主锚点 #extensions_settings2，回退 #extensions_settings）
-  const settingsContainer =
-    doc.getElementById('extensions_settings2') ?? doc.getElementById('extensions_settings');
-
+  // 1. 扩展设置页原生 .inline-drawer 折叠入口（主锚点 #extensions_settings2，回退 #extensions_settings）
+  const settingsContainer = settingsRoot(doc);
   if (settingsContainer && settingsContainer.isConnected) {
-    const existing = doc.getElementById(ENTRY_CARD_ID);
+    const existing = settingsContainer.querySelector('#' + ENTRY_CARD_ID);
     if (!existing || existing.getAttribute(OWNER_ATTR) === '1') {
       try {
         if (existing) existing.remove();
+        const styleEl = doc.createElement('style');
+        styleEl.textContent = DRAWER_SCOPED_CSS;
 
-        const host = doc.createElement('div');
-      host.id = ENTRY_CARD_ID;
-      host.setAttribute(OWNER_ATTR, '1');
-
-      const syncTheme = () => {
-        const theme = themeToCssVars(resolveHostTheme(win, doc));
-        for (const [k, v] of Object.entries(theme)) {
-          host.style.setProperty(k, v);
-        }
-      };
-      syncTheme();
-
-      const shadow = host.attachShadow({ mode: 'open' });
-      const style = doc.createElement('style');
-      style.textContent = `
-        :host {
-          display: block;
-          margin: 8px 0;
-          font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-        }
-        * { box-sizing: border-box; }
-        .card {
-          background: var(--lb-surface, #111622);
-          color: var(--lb-text, #f1f5f9);
-          border: 1px solid var(--lb-border, #334155);
-          border-radius: 12px;
-          padding: 12px 14px;
-          display: flex;
-          flex-direction: column;
-          gap: 10px;
-        }
-        .head {
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          gap: 8px;
-          flex-wrap: wrap;
-        }
-        .title {
-          font-size: 14px;
-          font-weight: 700;
-          color: var(--lb-text, #f1f5f9);
-        }
-        .badge {
-          font-size: 11.5px;
-          font-weight: 600;
-          padding: 2px 8px;
-          border-radius: 999px;
-          background: var(--lb-accent-soft, #102a43);
-          color: var(--lb-accent, #38bdf8);
-        }
-        .badge[data-warn="1"] {
-          background: var(--lb-warn-soft, #332508);
-          color: var(--lb-warn, #fcd34d);
-        }
-        .desc {
-          margin: 0;
-          font-size: 12px;
-          color: var(--lb-muted, #9fb0c7);
-          line-height: 1.5;
-        }
-        .actions {
-          display: flex;
-          gap: 8px;
-          flex-wrap: wrap;
-        }
-        .btn {
-          appearance: none;
-          flex: 1 1 130px;
-          min-height: 44px;
-          padding: 0 12px;
-          border-radius: 10px;
-          border: 1px solid var(--lb-border, #334155);
-          background: var(--lb-card-alt, #0f1522);
-          color: var(--lb-text, #f1f5f9);
-          font-size: 13px;
-          font-weight: 600;
-          cursor: pointer;
-        }
-        .btn.primary {
-          border-color: var(--lb-accent, #38bdf8);
-          background: var(--lb-accent, #38bdf8);
-          color: var(--lb-accent-text, #062033);
-          font-weight: 700;
-        }
-        .btn.danger {
-          border-color: var(--lb-danger, #fda4af);
-          background: var(--lb-danger-soft, #3b101b);
-          color: var(--lb-danger, #fda4af);
-        }
-        .btn:disabled {
-          opacity: 0.48;
-          cursor: not-allowed;
-        }
-        .btn:focus-visible {
-          outline: 2px solid var(--lb-accent, #38bdf8);
-          outline-offset: 2px;
-        }
-        .confirm-bar {
-          display: none;
-          flex-direction: column;
-          gap: 8px;
-          padding: 10px;
-          border-radius: 10px;
-          border: 1px solid var(--lb-warn, #fcd34d);
-          background: var(--lb-warn-soft, #332508);
-          color: var(--lb-text, #f1f5f9);
-          font-size: 12px;
-          line-height: 1.5;
-        }
-        .confirm-bar[data-open="1"] {
-          display: flex;
-        }
-        .notice {
-          display: none;
-          padding: 8px 10px;
-          border-radius: 8px;
-          font-size: 12px;
-          line-height: 1.5;
-          border: 1px solid var(--lb-border, #334155);
-          background: var(--lb-card-alt, #0f1522);
-          color: var(--lb-text, #f1f5f9);
-        }
-        .notice[data-show="1"] {
-          display: block;
-        }
-        .notice[data-tone="danger"] {
-          border-color: var(--lb-danger, #fda4af);
-          background: var(--lb-danger-soft, #3b101b);
-        }
-      `;
-
-      const card = doc.createElement('div');
-      card.className = 'card';
-      card.setAttribute('role', 'region');
-      card.setAttribute('aria-label', `${LIGHTBOAT_META.displayName}扩展入口`);
-
-      const head = doc.createElement('div');
-      head.className = 'head';
-
-      const title = doc.createElement('span');
-      title.className = 'title';
-      title.textContent = `⛵ ${LIGHTBOAT_META.displayName} v${LIGHTBOAT_META.version}`;
-
-      const badge = doc.createElement('span');
-      badge.className = 'badge';
-
-      const desc = doc.createElement('p');
-      desc.className = 'desc';
-      desc.textContent = '流畅减绘 · 藏楼整理 · 安心字体 · 存储体检（纯前端只读体检与零宿主改写）';
-
-      const actionsRow = doc.createElement('div');
-      actionsRow.className = 'actions';
-
-      const openBtn = doc.createElement('button');
-      openBtn.type = 'button';
-      openBtn.className = 'btn primary';
-      openBtn.textContent = '打开轻舟面板';
-      openBtn.addEventListener('click', () => {
-        syncTheme();
-        panel.open(openBtn);
-      });
-
-      // rev4 双控件要求：独立于主面板的安全直通入口（P1-10）
-      const safeBtn = doc.createElement('button');
-      safeBtn.type = 'button';
-      safeBtn.className = 'btn';
-
-      const confirmBar = doc.createElement('div');
-      confirmBar.className = 'confirm-bar';
-      confirmBar.setAttribute('role', 'region');
-      confirmBar.setAttribute('aria-label', '安全直通确认');
-
-      const confirmMsg = doc.createElement('span');
-      confirmMsg.textContent = '确认立即停用本页全部轻舟业务功能，并尝试向宿主请求保存安全直通标记？';
-
-      const confirmBtns = doc.createElement('div');
-      confirmBtns.className = 'actions';
-
-      const confirmCancelBtn = doc.createElement('button');
-      confirmCancelBtn.type = 'button';
-      confirmCancelBtn.className = 'btn';
-      confirmCancelBtn.textContent = '取消';
-
-      const confirmOkBtn = doc.createElement('button');
-      confirmOkBtn.type = 'button';
-      confirmOkBtn.className = 'btn danger';
-      confirmOkBtn.textContent = '确认进入安全直通';
-
-      confirmBtns.appendChild(confirmCancelBtn);
-      confirmBtns.appendChild(confirmOkBtn);
-      confirmBar.appendChild(confirmMsg);
-      confirmBar.appendChild(confirmBtns);
-
-      const notice = doc.createElement('div');
-      notice.className = 'notice';
-      notice.setAttribute('role', 'status');
-
-      let safeBusy = false;
-
-      const setNotice = (text: string | null, tone: 'info' | 'danger' = 'info') => {
-        if (!text) {
-          notice.removeAttribute('data-show');
-          notice.textContent = '';
-          return;
-        }
-        notice.textContent = text;
-        notice.setAttribute('data-tone', tone);
-        notice.setAttribute('data-show', '1');
-      };
-
-      confirmCancelBtn.addEventListener('click', () => {
-        confirmBar.removeAttribute('data-open');
-        safeBtn.focus();
-      });
-
-      confirmOkBtn.addEventListener('click', async () => {
-        if (safeBusy || controller.actions.kind !== 'business') return;
-        safeBusy = true;
-        confirmOkBtn.disabled = true;
-        confirmCancelBtn.disabled = true;
-        setNotice(null);
-        try {
-          await controller.actions.setPersistedSafeMode(true);
-        } finally {
-          safeBusy = false;
-          confirmOkBtn.disabled = false;
-          confirmCancelBtn.disabled = false;
-          confirmBar.removeAttribute('data-open');
-        }
-      });
-
-      safeBtn.addEventListener('click', async () => {
-        if (safeBusy) return;
-        const acts = controller.actions;
-        if (acts.kind === 'business') {
-          const isOpen = confirmBar.getAttribute('data-open') === '1';
-          if (isOpen) confirmBar.removeAttribute('data-open');
-          else confirmBar.setAttribute('data-open', '1');
-          return;
-        }
-        if (acts.kind === 'persisted_recovery') {
-          safeBusy = true;
-          safeBtn.disabled = true;
-          setNotice(null);
-          try {
-            const res = await acts.exitAndReloadRequired();
-            if (res.ok && res.persistenceStatus === 'save_requested_debounced') {
-              setNotice('已清除本页直通标记并请求宿主防抖保存，请手动刷新页面核对。', 'info');
-            } else if (!res.ok) {
-              setNotice(`退出安全直通失败（宿主保存被拒）：${formatError(res.error)}`, 'danger');
-            }
-          } finally {
-            safeBusy = false;
-            safeBtn.disabled = false;
+        const resolveDrawerRestore = (trigger: HTMLElement): HTMLElement | null => {
+          if (isAncestorChainVisible(trigger, win)) return trigger;
+          // ST 在鼠标点击页面其他区域时可能已折叠扩展抽屉：回退至真实扩展页顶栏开关（P1-04）
+          const extBtn = scopedElement(doc, 'extensions-settings-button');
+          if (extBtn instanceof HTMLElement) {
+            const toggle =
+              extBtn.querySelector<HTMLElement>(':scope > .drawer-toggle > .drawer-icon') ??
+              extBtn.querySelector<HTMLElement>(':scope > .drawer-toggle, :scope > button') ?? extBtn;
+            if (isAncestorChainVisible(toggle, win)) return toggle;
           }
-        }
-      });
+          return null;
+        };
 
-      const syncState = (st: LightBoatState) => {
-        syncTheme();
-        const info = modeBadgeInfo(st);
-        badge.textContent = info.label;
-        if (info.warn) badge.setAttribute('data-warn', '1');
-        else badge.removeAttribute('data-warn');
-
-        if (st.mode === 'normal') {
-          safeBtn.textContent = '安全直通';
-          safeBtn.disabled = false;
-        } else if (st.mode === 'persisted_safe') {
-          confirmBar.removeAttribute('data-open');
-          safeBtn.textContent = '退出直通（需重载）';
-          safeBtn.disabled = false;
-          const pInfo = formatPersistenceStatus(st.persistenceStatus);
-          setNotice(
-            `${pInfo.title}：${pInfo.detail}`,
-            st.persistenceStatus === 'save_rejected_page_only' ? 'danger' : 'info',
-          );
-        } else {
-          confirmBar.removeAttribute('data-open');
-          safeBtn.textContent = '安全直通已锁定';
-          safeBtn.disabled = true;
-        }
-      };
-
-      syncState(controller.getState());
-      const unsub = controller.subscribe(syncState);
-      cleanups.push(() => {
-        unsub();
-        if (host.getAttribute(OWNER_ATTR) === '1' && host.isConnected) {
-          host.remove();
-        }
-      });
-
-      actionsRow.appendChild(openBtn);
-      actionsRow.appendChild(safeBtn);
-      head.appendChild(title);
-      head.appendChild(badge);
-      card.appendChild(head);
-      card.appendChild(desc);
-      card.appendChild(actionsRow);
-      card.appendChild(confirmBar);
-      card.appendChild(notice);
-      shadow.appendChild(style);
-      shadow.appendChild(card);
-
-      settingsContainer.appendChild(host);
-      settingsCardMounted = true;
+        const drawer = mountNativeDrawerEntry({
+          container: settingsContainer,
+          controller,
+          doc,
+          entryService,
+          onOpenPanel: (btn) => open(() => resolveDrawerRestore(btn)),
+          formatPersistence: formatPersistenceStatus,
+          formatErrorText: (err) => formatError(err as Parameters<typeof formatError>[0]),
+          styleElement: styleEl,
+        });
+        cleanups.push(() => drawer.unmount());
+        settingsCardMounted = true;
       } catch (err) {
         rollback();
         throw err;
@@ -381,10 +200,10 @@ export function mountLightBoatEntries(options: MountEntriesOptions): MountedEntr
     }
   }
 
-  // 2. 扩展魔棒菜单项（#extensionsMenu；失败静默降级，绝不影响设置卡与活动控制器，P1-11）
-  const wandMenu = doc.getElementById('extensionsMenu');
-  if (wandMenu && wandMenu.isConnected) {
-    const existingWand = doc.getElementById(WAND_ITEM_ID);
+  // 2. 扩展魔棒菜单项（#extensionsMenu；失败静默降级；页内进入安全直通时自动撤除防死入口，P1-05/P1-11）
+  const wandMenu = scopedElement(doc, 'extensionsMenu');
+  if (wandMenu && wandMenu.isConnected && controller.getState().mode === 'normal') {
+    const existingWand = wandMenu.querySelector('#' + WAND_ITEM_ID);
     if (!existingWand || existingWand.getAttribute(OWNER_ATTR) === '1') {
       try {
         if (existingWand) existingWand.remove();
@@ -404,23 +223,24 @@ export function mountLightBoatEntries(options: MountEntriesOptions): MountedEntr
         item.appendChild(label);
 
         const resolveWandRestore = (): HTMLElement | null => {
-          const st = win.getComputedStyle(item);
-          const menuSt = wandMenu.isConnected ? win.getComputedStyle(wandMenu) : null;
-          const visible =
-            item.isConnected &&
-            st.display !== 'none' &&
-            st.visibility !== 'hidden' &&
-            (!menuSt || (menuSt.display !== 'none' && menuSt.visibility !== 'hidden'));
-          if (visible) return item;
-          const wandBtn = doc.getElementById('extensionsMenuButton');
-          return wandBtn instanceof HTMLElement ? wandBtn : null;
+          if (isAncestorChainVisible(item, win)) return item;
+          const wandBtn = scopedElement(doc, 'extensionsMenuButton');
+          return wandBtn instanceof HTMLElement && isAncestorChainVisible(wandBtn, win) ? wandBtn : null;
         };
 
-        const trigger = () => panel.open(resolveWandRestore);
+        const trigger = () => {
+          if (controller.getState().mode !== 'normal') return;
+          open(resolveWandRestore);
+        };
         const onKeyDown = (e: KeyboardEvent) => {
-          if (e.key === 'Enter' || e.key === ' ') {
+          if (e.key === 'Enter' || e.key === ' ' || e.keyCode === 229) {
+            if (e.isComposing || e.keyCode === 229) {
+              e.stopPropagation();
+              return;
+            }
             e.preventDefault();
-            panel.open(resolveWandRestore);
+            e.stopPropagation();
+            if (!e.repeat) trigger();
           }
         };
 
@@ -430,15 +250,29 @@ export function mountLightBoatEntries(options: MountEntriesOptions): MountedEntr
         wandMenu.appendChild(item);
         wandItemMounted = true;
 
-        cleanups.push(() => {
+        let wandRemoved = false;
+        const removeWand = () => {
+          if (wandRemoved) return;
+          wandRemoved = true;
           item.removeEventListener('click', trigger);
           item.removeEventListener('keydown', onKeyDown);
           if (item.getAttribute(OWNER_ATTR) === '1' && item.isConnected) {
             item.remove();
           }
+        };
+
+        const unsubWand = controller.subscribe((st: LightBoatState) => {
+          if (st.mode !== 'normal') {
+            removeWand();
+          }
+        });
+
+        cleanups.push(() => {
+          unsubWand();
+          removeWand();
         });
       } catch {
-        // 魔棒菜单挂载受阻时静默降级，保留设置页入口卡正常工作
+        // 魔棒菜单挂载受阻时静默降级，保留设置页入口正常工作
         wandItemMounted = false;
       }
     }

@@ -10,6 +10,27 @@ export const frame: Frame = (fn) => {
   return () => clearTimeout(id);
 };
 
+export interface FrameKey {
+  readonly module: string;
+  readonly phase: string;
+  readonly resource: string;
+}
+
+type Step<T> = { valid: () => boolean; run: () => T };
+
+// 每次执行前检查，上一项可能同步切聊、改配置或销毁整个控制器。
+function advance<T>(steps: Step<() => T>[]): Step<T>[] {
+  const next: Step<T>[] = [];
+  for (const step of steps) {
+    try {
+      if (step.valid()) next.push({ valid: step.valid, run: step.run() });
+    } catch {
+      // 单项失败只丢弃自身后续阶段。
+    }
+  }
+  return next;
+}
+
 export class Scheduler {
   private versions = { account: 0, chat: 0, node: 0, scan: 0 };
   private jobs = new Map<string, Job>();
@@ -24,25 +45,40 @@ export class Scheduler {
     this.versions[domain]++;
     if (domain === 'chat') this.versions.node++;
   }
-  schedule<T, U>(key: string, domain: Domain, read: () => T, compute: (t: T) => U, write: (u: U) => void) {
+  schedule<T, U, W>(
+    key: string | FrameKey,
+    domain: Domain,
+    read: () => T,
+    compute: (t: T) => U,
+    write: ((u: U) => W) & ([W] extends [never] ? unknown : W extends PromiseLike<unknown> ? never : unknown),
+  ) {
     if (this.dead) return;
-    this.jobs.set(key, {
+    const { module, phase, resource } =
+      typeof key === 'string' ? { module: 'v1', phase: 'frame', resource: key } : key;
+    const id = JSON.stringify([module, phase, resource, domain, this.versions[domain]]);
+    this.jobs.set(id, {
       valid: this.current(domain),
       read: () => {
         const input = read();
         return () => {
           const output = compute(input);
-          return () => write(output);
+          return () => {
+            write(output);
+          };
         };
       },
     });
     this.cancel ??= this.request(() => {
       this.cancel = undefined;
-      const jobs = [...this.jobs.values()];
+      const jobs = Array.from(this.jobs.values(), ({ valid, read }) => ({ valid, run: read }));
       this.jobs.clear();
-      const reads = jobs.filter((j) => j.valid()).map((j) => ({ valid: j.valid, compute: j.read() }));
-      const writes = reads.filter((j) => j.valid()).map((j) => ({ valid: j.valid, write: j.compute() }));
-      for (const job of writes) if (job.valid()) job.write();
+      for (const write of advance(advance(jobs))) {
+        try {
+          if (write.valid()) write.run();
+        } catch {
+          // 写入失败不能阻塞同帧其他模块的清理。
+        }
+      }
     });
   }
   destroy() {

@@ -7,7 +7,7 @@ import type {
   PreviewRevision,
 } from '../types/contract';
 import { LIGHTBOAT_META } from '../types/contract';
-import { formatError, formatPreferenceBanner } from './copy';
+import { formatError, formatPreferenceBanner, formatTruncationReason } from './copy';
 import type { ViewportMetrics } from './viewport';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { HidePreviewModal, isHidePreviewModalOpen } from './components/HidePreviewModal';
@@ -38,7 +38,7 @@ type ConfirmAction =
   | { readonly kind: 'enter_safe_mode' };
 
 const TABS: readonly { readonly id: LightBoatTabId; readonly full: string; readonly short: string }[] = [
-  { id: 'fluidity', full: '流畅减绘', short: '减绘' },
+  { id: 'fluidity', full: '流畅性能', short: '性能' },
   { id: 'context', full: '藏楼整理', short: '藏楼' },
   { id: 'typography', full: '安心字体', short: '字体' },
   { id: 'cleaner', full: '存储体检', short: '体检' },
@@ -302,11 +302,54 @@ export function App(props: AppProps) {
           setGlobalNotice({ tone: 'danger', text: formatError(res.error) });
         }
       } else if (confirmAction.kind === 'reset_prefs') {
+        const beforeTrunc = state.mode === 'normal' ? state.fluidity.perf.truncation : null;
+        const wasOwned = beforeTrunc?.phase === 'owned' || beforeTrunc?.reason === 'external';
         const res = await normalActions.resetOwnPreferences();
-        if (res.ok) {
-          setGlobalNotice({ tone: 'success', text: '已恢复轻舟默认偏好（不改动宿主配置或本地字体库）。' });
-        } else {
+        const after = controller.getState();
+        const released = after.mode === 'normal' && after.fluidity.perf.truncation.phase === 'released';
+        if (!res.ok && res.error.code !== 'access_denied' &&
+            !(released && (res.error.code === 'ownership_conflict' || res.error.code === 'restore_failed'))) {
           setGlobalNotice({ tone: 'danger', text: formatError(res.error) });
+        } else if (after.mode === 'normal') {
+          const prefPageOnly =
+            (!res.ok && res.error.code === 'access_denied') ||
+            after.fluidity.perf.persistenceStatus === 'save_rejected_page_only' ||
+            (after.preferences.status === 'known_writable' && after.preferences.pageOnlyFallback);
+          const prefPart = prefPageOnly
+            ? '轻舟偏好已在本页重置（宿主保存被拒，刷新后不保留）'
+            : '轻舟偏好已重置并请求宿主防抖保存（不承诺已落盘，刷新后请核对）';
+
+          if (!wasOwned && (res.ok || res.error.code === 'access_denied')) {
+            setGlobalNotice({
+              tone: prefPageOnly ? 'warn' : 'success',
+              text: `${prefPart}；当前未托管宿主首屏设置，未删除本机字体或聊天记录。`,
+            });
+          } else {
+            const afterTrunc = after.fluidity.perf.truncation;
+            if (afterTrunc.phase === 'released' && !afterTrunc.reason) {
+              setGlobalNotice({
+                tone: prefPageOnly ? 'warn' : 'success',
+                text: `${prefPart}；宿主首屏加载量已请求归还原值 ${beforeTrunc?.previous ?? '—'}（保存状态以宿主为准）。`,
+              });
+            } else if (
+              afterTrunc.reason === 'external' ||
+              afterTrunc.reason === 'owner_conflict' ||
+              afterTrunc.reason === 'stale'
+            ) {
+              setGlobalNotice({
+                tone: 'warn',
+                text: `${prefPart}；检测到宿主首屏条数已被外部修改或归属漂移，已自动让权未覆写。`,
+              });
+            } else {
+              const reasonText = afterTrunc.reason
+                ? formatTruncationReason(afterTrunc.reason)
+                : '未能确认归还';
+              setGlobalNotice({
+                tone: 'danger',
+                text: `${prefPart}；首屏加载量原值归还失败（${reasonText}），请前往宿主原生设置核对。`,
+              });
+            }
+          }
         }
       } else if (confirmAction.kind === 'enter_safe_mode') {
         await normalActions.setPersistedSafeMode(true);
@@ -394,13 +437,21 @@ export function App(props: AppProps) {
             tone: 'danger' as const,
           }
         : confirmAction.kind === 'reset_prefs'
-          ? {
-              title: '恢复轻舟默认设置',
-              description: '将重置轻舟的流畅减绘开关、安心字体开关与字号/行高偏好为默认值。',
-              note: '不会修改 SillyTavern 宿主设置，也不会删除已上传的本机字体文件或聊天记录。',
-              confirmLabel: '确认重置',
-              tone: 'primary' as const,
-            }
+          ? state.mode === 'normal' && state.fluidity.perf.truncation.phase === 'owned'
+            ? {
+                title: '恢复轻舟默认设置',
+                description: `将重置轻舟的流畅性能档位、纯文本减绘、安心字体与外观偏好为默认值，并同时撤销宿主首屏加载量托管（当前托管值 ${state.fluidity.perf.truncation.applied ?? '—'}，拟归还宿主原值 ${state.fluidity.perf.truncation.previous ?? '—'}）。`,
+                note: '仅在首屏条数仍归轻舟托管且未被外部修改时尝试归还原值；若已发生外部漂移则自动让权不覆写。不会删除本机字体文件或聊天记录，宿主防抖保存是否落盘以宿主为准。',
+                confirmLabel: '确认重置',
+                tone: 'primary' as const,
+              }
+            : {
+                title: '恢复轻舟默认设置',
+                description: '将重置轻舟的流畅性能档位、纯文本减绘、安心字体与外观偏好为默认值。',
+                note: '当前未托管宿主首屏加载量，不会改写 SillyTavern 宿主内容设置，也不会删除已上传的本机字体文件或聊天记录；防抖保存结果以宿主为准。',
+                confirmLabel: '确认重置',
+                tone: 'primary' as const,
+              }
           : {
               title: '切换为安全直通模式',
               description: '启用安全直通后，轻舟会立即停止本页所有业务观察器、历史纯文本减绘与本地字体样式，并尝试向宿主请求防抖保存直通标记。',
@@ -524,7 +575,15 @@ export function App(props: AppProps) {
               aria-labelledby={`lb-tab-${activeTab}`}
             >
               {activeTab === 'fluidity' ? (
-                <FluidityTab state={state.fluidity} actions={normalActions} />
+                <FluidityTab
+                  state={state.fluidity}
+                  instanceGeneration={state.instanceGeneration}
+                  getActions={() =>
+                    controller.mode === 'normal' && controller.actions.kind === 'business'
+                      ? controller.actions
+                      : null
+                  }
+                />
               ) : activeTab === 'context' ? (
                 <ContextTab
                   state={state.context}
@@ -557,7 +616,7 @@ export function App(props: AppProps) {
         </main>
 
         <footer class="lb-footer">
-          <span>独立轻量优化 · 零宿主文件改写 · 零请求拦截</span>
+          <span>独立微内核优化 · 零宿主文件改写 · 零请求拦截</span>
           <span class="lb-num">
             {viewport.mode === 'desktop' ? '桌面居中' : '紧凑全屏'} · {viewport.width}×{viewport.height}
           </span>

@@ -1,3 +1,6 @@
+import { chatRoot, uniqueElement } from './st/roots';
+import type { NextPreferences } from '../types/perfPorts';
+import { nextKey, parseNext } from '../kernel/config';
 import type {
   AccountIdentity,
   VerifiedAccountKey,
@@ -43,7 +46,11 @@ export interface HostContext {
   groupId?: string | number | null;
   chatId?: string;
   swipe?: { state: () => unknown };
-  powerUserSettings?: { chat_truncation?: unknown };
+  powerUserSettings?: {
+    chat_truncation?: unknown;
+    waifuMode?: unknown;
+    auto_scroll_chat_to_bottom?: unknown;
+  };
   extensionSettings?: Record<string, unknown>;
   saveSettingsDebounced?: () => unknown;
   executeSlashCommandsWithOptions?: Executor;
@@ -76,6 +83,10 @@ export interface Activity {
 export type HostEvent = 'loaded' | 'session' | 'messages' | 'start' | 'end' | 'account' | 'layout';
 export interface HostBindings {
   getContext: () => HostContext;
+  chatElement?: () => unknown;
+  processor?: () => unknown;
+  generating?: () => boolean;
+  more?: (count: number) => Promise<void>;
   /** 只读已加载的 user.js 状态，不使用 getCurrentUserHandle 回退值。 */
   account?: () => { accountsEnabled: boolean; currentUser?: { handle?: string } | null };
   activity?: () => Activity;
@@ -114,6 +125,7 @@ export function bind1191(modules: Host1191Modules, read = defaultBindings().getC
       accountsEnabled: modules.users.accountsEnabled,
       currentUser: modules.users.currentUser,
     }),
+    generating: () => modules.script.isGenerating(),
     activity: () => {
       const evidence = modules.evidence();
       const swipe = read().swipe?.state();
@@ -171,14 +183,19 @@ export function verifyNative1191(
 }
 
 export function deleting(doc: Document) {
-  const box = doc.querySelector<HTMLInputElement>('#chat > .mes > input.del_checkbox');
+  const chat = chatRoot(doc);
+  const box = chat?.querySelector<HTMLInputElement>(':scope > .mes > input.del_checkbox');
   if (box && !box.hidden && (doc.defaultView?.getComputedStyle(box).display ?? box.style.display) !== 'none')
     return true;
-  const dialogue = doc.getElementById('dialogue_del_mes');
+  const dialogue = uniqueElement(doc, 'dialogue_del_mes');
   if (dialogue && (doc.defaultView?.getComputedStyle(dialogue).display ?? dialogue.style.display) !== 'none')
     return true;
-  return !!doc.querySelector(
-    'body.delete_mode,body.delete-mode,#chat.delete_mode,#chat.delete-mode,#chat > .mes > input.del_checkbox:checked,#chat > .mes > input.del_checkbox[style*="grid"]',
+  return !!(
+    doc.body?.matches('.delete_mode,.delete-mode') ||
+    chat?.matches('.delete_mode,.delete-mode') ||
+    chat?.querySelector(
+      ':scope > .mes > input.del_checkbox:checked,:scope > .mes > input.del_checkbox[style*="grid"]',
+    )
   );
 }
 
@@ -461,6 +478,9 @@ function watchLoads(
   };
 }
 
+// 失败的保存即使先于后继写入回执，也不能成为后继的回滚基线。
+// 键由本扩展创建，无常驻配置/账户索引。仅未决后继引用旧对象时保留。
+const rejectedNext = new WeakMap<object, unknown>();
 export class StHost {
   private readonly gate: LoadGate;
   private deferred = false;
@@ -478,6 +498,100 @@ export class StHost {
   }
   account() {
     return accountIdentity(this.bindings);
+  }
+  get chatElement() {
+    return attempt(() => this.bindings.chatElement?.(), undefined);
+  }
+  get processor() {
+    return attempt(() => this.bindings.processor?.(), undefined);
+  }
+  get more() {
+    return this.bindings.more;
+  }
+  get loadEpoch() {
+    return this.gate.epoch;
+  }
+  generating() {
+    return (
+      this.deferred ||
+      attempt(() => this.bindings.generating?.() ?? this.bindings.activity?.().generating ?? true, true)
+    );
+  }
+  sessionGuard() {
+    const { groupId, characterId, chatId } = this.context(),
+      epoch = this.loadEpoch;
+    return () => {
+      const ctx = this.context();
+      return (
+        this.loadEpoch === epoch &&
+        ctx.characterId === characterId &&
+        ctx.groupId === groupId &&
+        !!chatId &&
+        ctx.chatId === chatId &&
+        Array.isArray(ctx.chat) &&
+        (groupId != null || this.gate.phase === 'initial' || this.gate.phase === 'ready')
+      );
+    };
+  }
+  loaded() {
+    const ctx = this.context();
+    if (!ctx.chatId || !Array.isArray(ctx.chat)) return false;
+    if (ctx.groupId != null && String(ctx.groupId)) return true;
+    const a = attempt(() => this.bindings.activity?.(), undefined);
+    return (
+      (this.gate.phase === 'initial' ||
+        (this.gate.phase === 'ready' &&
+          matches(this.gate.target, identity(ctx, this.account(), this.bindings)))) &&
+      a?.loaded === true &&
+      !a.switching
+    );
+  }
+  canPrepend() {
+    const a = attempt(() => this.bindings.activity?.(), undefined);
+    return (
+      this.loaded() &&
+      !!a &&
+      !a.swiping &&
+      !a.editing &&
+      !a.generating &&
+      !this.deferred &&
+      !deleting(this.doc)
+    );
+  }
+  nextSettings() {
+    return attempt(() => {
+      const bag = this.bindings.getContext().extensionSettings;
+      return bag ? parseNext(bag[nextKey]) : null;
+    }, null);
+  }
+  async saveNext(next: NextPreferences): Promise<boolean> {
+    const ctx = this.context(),
+      bag = ctx.extensionSettings;
+    if (!bag || !ctx.saveSettingsDebounced || !accountKey(this.account())) return false;
+    const mine = parseNext(next);
+    if (!mine) return false;
+    try {
+      const previous = bag[nextKey];
+      const base = this.settings();
+      if (!parseNext(previous) || base.status !== 'known_writable' || base.preferences.persistedSafeMode)
+        return false;
+      bag[nextKey] = mine;
+      try {
+        if ((await ctx.saveSettingsDebounced()) === false) throw Error();
+        return bag[nextKey] === mine;
+      } catch {
+        let prior = previous;
+        while (prior && typeof prior === 'object' && rejectedNext.has(prior)) prior = rejectedNext.get(prior);
+        rejectedNext.set(mine, prior);
+        if (bag[nextKey] === mine) {
+          if (prior === undefined) delete bag[nextKey];
+          else bag[nextKey] = prior;
+        }
+        return false;
+      }
+    } catch {
+      return false;
+    }
   }
   settings() {
     return readPreferences(() => {
@@ -617,8 +731,8 @@ export class StHost {
       a.swiping === false &&
       a.otherWriter === false &&
       !deleting(this.doc) &&
-      !this.doc.querySelector(
-        '#chat .edit_textarea, #chat .reasoning_edit_textarea, #chat #curEditTextarea, #chat [contenteditable=true]',
+      !chatRoot(this.doc)?.querySelector(
+        '.edit_textarea,.reasoning_edit_textarea,#curEditTextarea,[contenteditable=true]',
       );
     return {
       account,
@@ -670,6 +784,7 @@ export class StHost {
         GENERATION_STARTED: 'start',
         GENERATION_ENDED: 'end',
         GENERATION_STOPPED: 'end',
+        SETTINGS_UPDATED: 'layout',
         MORE_MESSAGES_LOADED: 'layout',
         CHARACTER_MESSAGE_RENDERED: 'layout',
         USER_MESSAGE_RENDERED: 'layout',

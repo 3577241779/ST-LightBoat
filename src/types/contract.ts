@@ -1,3 +1,5 @@
+import type { PerfActions, PerfState } from './perfPorts';
+export type { PerfState, PerfPreset, PerfModuleState, PerfActions, ThemeMode, PerfFeature, EntryService, EntrySummary, NextPreferences } from './perfPorts';
 /**
  * 轻舟 (ST-LightBoat) v0.1 — Headless 核心与 UI 强类型契约（K1–K8 + 终审边界补充）
  *
@@ -16,7 +18,7 @@
 export const LIGHTBOAT_META = Object.freeze({
   displayName: '轻舟',
   extensionName: 'ST-LightBoat',
-  version: '0.1.0',
+  version: '0.2.0-rc',
   schemaVersion: 1,
   prefix: 'st-lightboat',
   settingsKey: 'st_lightboat',
@@ -106,6 +108,7 @@ export type LightBoatErrorCode =
   | 'busy'
   | 'stale_expired'
   | 'ownership_conflict'
+  | 'restore_failed'
   | 'file_missing'
   | 'decode_failed'
   | 'quota_exceeded'
@@ -249,7 +252,10 @@ export interface FluiditySkipBreakdown {
   readonly unsupportedOrUnknown: number;
 }
 
-export interface FluidityState {
+export interface FluidityState extends RenderState {
+  readonly perf: PerfState;
+}
+export interface RenderState {
   readonly userEnabled: boolean;
   readonly hostTruncation: HostTruncationInfo;
   readonly hostTruncationGuide: string;
@@ -631,7 +637,7 @@ export interface SafeModeRecoveryActions {
  * - Tab 4 仅暴露 rescan 与 setSearchQuery，无任何写入/导出/删除/恢复方法；
  * - Tab 2 不接受裸起止索引、命令字符串或布尔确认，仅接受不透明 confirmationToken。
  */
-export interface LightBoatBusinessActions {
+export interface LightBoatBusinessActions extends PerfActions {
   readonly kind: 'business';
 
   // --- 全局与安全直通 ---

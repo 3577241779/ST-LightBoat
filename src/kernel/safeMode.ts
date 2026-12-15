@@ -13,9 +13,13 @@ export const recovery: SafeModeRecoveryActions = Object.freeze({
 export async function bootLightBoat(
   options: () => ControllerOptions | Promise<ControllerOptions>,
   search = location.search,
+  current: () => boolean = () => true,
 ): Promise<LightBoatController | SafeModeRecoveryActions> {
   if (forced(search) || forced(globalThis.location?.search ?? '')) return recovery;
+  if (!current()) return recovery;
   const deps = await options();
+  if (!current()) return recovery;
   const { createController } = await import('../core/createController');
+  if (!current()) return recovery;
   return createController({ ...deps, search });
 }

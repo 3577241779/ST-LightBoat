@@ -1,19 +1,93 @@
-import { useEffect, useState } from 'preact/hooks';
-import type { FluidityState, LightBoatBusinessActions } from '../../types/contract';
-import { formatError, formatTruncation } from '../copy';
+import { useEffect, useRef, useState } from 'preact/hooks';
+import type {
+  FluidityState,
+  InstanceGeneration,
+  LightBoatBusinessActions,
+} from '../../types/contract';
+import type { ModuleId, PerfFeature, PerfPreset, ThemeMode } from '../../types/perfPorts';
+import {
+  formatError,
+  formatHistoryReason,
+  formatModuleLabel,
+  formatModulePhase,
+  formatModuleReason,
+  formatMotionReason,
+  formatPerfPreset,
+  formatThemeMode,
+  formatTruncation,
+  formatTruncationReason,
+} from '../copy';
 
 export interface FluidityTabProps {
   readonly state: FluidityState;
-  readonly actions: LightBoatBusinessActions;
+  readonly instanceGeneration: InstanceGeneration;
+  readonly getActions: () => LightBoatBusinessActions | null;
 }
 
+const PRESETS: readonly { readonly id: PerfPreset; readonly title: string; readonly desc: string }[] = [
+  { id: 'conservative', title: '保守', desc: '仅纯文本减绘，其余增强全关' },
+  { id: 'balanced', title: '均衡', desc: '防抢滚 + 历史卡片原位视觉折叠' },
+  { id: 'aggressive', title: '极速', desc: '补楼 + 协作暂停 + 代码折叠/特效降压' },
+];
+
+const THEMES: readonly ThemeMode[] = ['auto', 'dark', 'warm', 'high-contrast'];
+const MODULE_IDS: readonly ModuleId[] = ['history', 'truncation', 'stream', 'cards', 'effects'];
+const KEEP_OPTIONS = [1, 2, 3, 4, 5] as const;
+
 export function FluidityTab(props: FluidityTabProps) {
-  const { state, actions } = props;
-  const [busy, setBusy] = useState(false);
+  const { state, instanceGeneration, getActions } = props;
+  const p = state.perf;
+  const prefs = p.preferences;
+
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [actionAlert, setActionAlert] = useState<string | null>(null);
+  const [truncInput, setTruncInput] = useState<string>(() =>
+    p.truncation.applied !== null
+      ? String(p.truncation.applied)
+      : state.hostTruncation.status === 'paginated'
+        ? String(Math.min(1000, Math.max(5, Math.round(state.hostTruncation.count / 5) * 5)))
+        : '40',
+  );
+
+  const mountedRef = useRef(true);
+  const genRef = useRef(instanceGeneration);
+  const getActionsRef = useRef(getActions);
+  const inFlightRef = useRef(false);
+  genRef.current = instanceGeneration;
+  getActionsRef.current = getActions;
 
   useEffect(() => {
-    actions.refreshHostTruncation();
-  }, [actions]);
+    mountedRef.current = true;
+    getActionsRef.current()?.refreshHostTruncation();
+    return () => {
+      mountedRef.current = false;
+    };
+  }, [instanceGeneration]);
+
+  const runAsync = async (
+    key: string,
+    fn: (acts: LightBoatBusinessActions) => Promise<{ readonly ok: boolean; readonly error?: Parameters<typeof formatError>[0] }>,
+  ) => {
+    if (inFlightRef.current) return;
+    const acts = getActionsRef.current();
+    if (!acts) return;
+    const callGen = genRef.current;
+    inFlightRef.current = true;
+    setBusyKey(key);
+    setActionAlert(null);
+    try {
+      const res = await fn(acts);
+      if (!mountedRef.current || genRef.current !== callGen) return;
+      if (!res.ok) {
+        setActionAlert(formatError(res.error));
+      }
+    } finally {
+      inFlightRef.current = false;
+      if (mountedRef.current && genRef.current === callGen) {
+        setBusyKey(null);
+      }
+    }
+  };
 
   const totalSkipped =
     state.skipped.interactiveOrMedia +
@@ -22,35 +96,103 @@ export function FluidityTab(props: FluidityTabProps) {
     state.skipped.foreignContainment +
     state.skipped.unsupportedOrUnknown;
 
-  const handleToggle = async () => {
-    if (busy) return;
-    setBusy(true);
-    await actions.setFluidityEnabled(!state.userEnabled);
-    setBusy(false);
+  const canToggleCover = prefs.perfPreset !== 'conservative';
+  const canToggleAggressiveCards = prefs.perfPreset === 'aggressive' && prefs.coverCards;
+
+  const toggleFeature = (feature: PerfFeature, next: boolean) => {
+    void runAsync(`feat:${feature}`, (acts) => acts.setPerfFeature(feature, next));
   };
+
+  const parsedTrunc = Number(truncInput);
+  const truncValid =
+    Number.isInteger(parsedTrunc) && parsedTrunc >= 5 && parsedTrunc <= 1000 && parsedTrunc % 5 === 0;
 
   return (
     <>
-      <section class="lb-card" aria-label="宿主首屏加载参考">
+      {/* 1. 性能总档位与模块实效总览 */}
+      <section class="lb-card" aria-label="性能总档位与模块状态">
         <div class="lb-card-head">
           <div>
-            <h2 class="lb-card-title">SillyTavern 原生首屏加载量（只读）</h2>
-            <p class="lb-card-desc">轻舟不写入、不守护、不覆盖宿主设置。如需调整首屏条数，请前往宿主原生设置。</p>
+            <h2 class="lb-card-title">性能总档位（申请档 vs 实效分账）</h2>
+            <p class="lb-card-desc">
+              切档仅重置对应增强开关，保留外观主题、卡片保留数 K、纯文本减绘与已单独申请的首屏托管，绝不自动授权静态媒体释放或隐藏楼层。
+            </p>
           </div>
-          <span class="lb-badge lb-num" data-tone="accent">
-            {formatTruncation(state.hostTruncation)}
+          <span class="lb-badge" data-tone="accent">
+            当前：{formatPerfPreset(prefs.perfPreset)}
           </span>
         </div>
-        <div class="lb-banner" data-tone="info">
-          <span class="lb-banner-title">宿主原生路径</span>
-          <span>{state.hostTruncationGuide}</span>
+
+        <div class="lb-preset-grid" role="group" aria-label="性能总档位选择">
+          {PRESETS.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              class="lb-preset-card"
+              aria-pressed={prefs.perfPreset === item.id}
+              aria-disabled={busyKey !== null ? 'true' : undefined}
+              onClick={() => void runAsync(`preset:${item.id}`, (acts) => acts.setPerfPreset(item.id))}
+            >
+              <span class="lb-preset-title">{item.title}</span>
+              <span class="lb-preset-sub">{item.desc}</span>
+            </button>
+          ))}
+        </div>
+
+        {p.persistenceStatus === 'save_rejected_page_only' ? (
+          <div class="lb-banner" data-tone="danger" role="status">
+            <span class="lb-banner-title">增强偏好仅本页生效（宿主保存被拒）</span>
+            <span>刷新页面后不会保留本次增强档位改动。</span>
+          </div>
+        ) : p.persistenceStatus === 'save_requested_debounced' ? (
+          <div class="lb-banner" data-tone="info" role="status">
+            <span>增强偏好已请求宿主防抖保存（不承诺已落盘，刷新后请核对）。</span>
+          </div>
+        ) : null}
+
+        {actionAlert ? (
+          <div class="lb-banner" data-tone="warn" role="alert">
+            <span>{actionAlert}</span>
+          </div>
+        ) : null}
+
+        <div class="lb-mod-grid" aria-label="模块实时状态">
+          {MODULE_IDS.map((id) => {
+            const mod = p.modules[id];
+            const tone =
+              mod.phase === 'faulted'
+                ? 'danger'
+                : mod.reason
+                  ? 'warn'
+                  : mod.phase === 'active'
+                    ? 'success'
+                    : 'default';
+            return (
+              <div key={id} class="lb-mod-pill">
+                <div class="lb-row-top">
+                  <span class="lb-metric-label">{formatModuleLabel(id)}</span>
+                  <span class="lb-badge" data-tone={tone}>
+                    {formatModulePhase(mod.phase)}
+                  </span>
+                </div>
+                <span class="lb-hint">
+                  {mod.reason
+                    ? formatModuleReason(mod.reason)
+                    : mod.requested
+                      ? '已申请'
+                      : '未开启'}
+                </span>
+              </div>
+            );
+          })}
         </div>
       </section>
 
+      {/* 2. 历史纯文本减绘（独立保留 v0.1 开关与末 4 楼保护） */}
       <section class="lb-card" aria-label="历史纯文本减绘设置">
         <div class="lb-switch-row">
           <div>
-            <h2 class="lb-card-title">启用历史纯文本减绘</h2>
+            <h2 class="lb-card-title">启用历史纯文本减绘（独立保护末 4 楼）</h2>
             <p class="lb-card-desc">
               仅对远离视口、非末 4 条且经核验为纯文本的历史楼层正文施加离屏减绘；含互动卡片、iframe、媒体或编辑中的楼层自动跳过。
             </p>
@@ -61,8 +203,9 @@ export function FluidityTab(props: FluidityTabProps) {
             role="switch"
             aria-label="启用历史纯文本减绘"
             aria-checked={state.userEnabled}
-            disabled={busy || !state.browserSupported}
-            onClick={() => void handleToggle()}
+            disabled={!state.browserSupported}
+            aria-disabled={busyKey !== null ? 'true' : undefined}
+            onClick={() => void runAsync('fluidity', (acts) => acts.setFluidityEnabled(!state.userEnabled))}
           >
             <span class="lb-switch-track">
               <span class="lb-switch-thumb" />
@@ -106,10 +249,426 @@ export function FluidityTab(props: FluidityTabProps) {
             </span>
           </div>
         </div>
+      </section>
 
-        <p class="lb-card-desc" style={{ margin: 0 }}>
-          说明：含互动卡片、状态栏或 iframe 的楼层均自动跳过（跳过绘制不会停止页面脚本或释放 JS 堆）。
+      {/* 3. 历史卡片与静态媒体减负（三项互斥分账） */}
+      <section class="lb-card" aria-label="历史卡片与媒体分层减负">
+        <div class="lb-card-head">
+          <div>
+            <h2 class="lb-card-title">历史卡片与静态媒体减负</h2>
+            <p class="lb-card-desc">
+              #0 开场白与末尾 K 楼始终受保护。未知第三方/酒馆助手 iframe 绝不销毁，仅做不丢状态的视觉折叠。
+            </p>
+          </div>
+          <div class="lb-seg" role="group" aria-label="末尾保留卡片楼数 K">
+            {KEEP_OPTIONS.map((k) => (
+              <button
+                key={k}
+                type="button"
+                class="lb-seg-btn lb-num"
+                aria-pressed={prefs.keep === k}
+                aria-disabled={busyKey !== null ? 'true' : undefined}
+                onClick={() => void runAsync(`keep:${k}`, (acts) => acts.setCardKeep(k))}
+              >
+                末 {k} 楼
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div class="lb-switch-row">
+          <div>
+            <div class="lb-row-name">均衡 · 历史独立卡片视觉折叠</div>
+            <p class="lb-card-desc">
+              离开两屏且稳定后在安全兄弟位展示占位条，原节点留在原位保留表单与高度；保守档下关闭。
+            </p>
+          </div>
+          <button
+            type="button"
+            class="lb-switch"
+            role="switch"
+            aria-label="历史独立卡片视觉折叠"
+            aria-checked={prefs.coverCards}
+            disabled={!canToggleCover}
+            aria-disabled={busyKey !== null ? 'true' : undefined}
+            onClick={() => toggleFeature('coverCards', !prefs.coverCards)}
+          >
+            <span class="lb-switch-track">
+              <span class="lb-switch-thumb" />
+            </span>
+          </button>
+        </div>
+
+        <div class="lb-switch-row">
+          <div>
+            <div class="lb-row-name">极速 A · 协作卡片暂停协议</div>
+            <p class="lb-card-desc">
+              仅向明确声明协作协议的卡片请求暂停并收 ACK，撤回由原所有者恢复；需极速档且开启视觉折叠。
+            </p>
+          </div>
+          <button
+            type="button"
+            class="lb-switch"
+            role="switch"
+            aria-label="协作卡片暂停协议"
+            aria-checked={prefs.cooperate}
+            disabled={!canToggleAggressiveCards}
+            aria-disabled={busyKey !== null ? 'true' : undefined}
+            onClick={() => toggleFeature('cooperate', !prefs.cooperate)}
+          >
+            <span class="lb-switch-track">
+              <span class="lb-switch-thumb" />
+            </span>
+          </button>
+        </div>
+
+        <div class="lb-switch-row">
+          <div>
+            <div class="lb-row-name">极速 B · 可重取静态大图释放（需单独显式授权）</div>
+            <p class="lb-card-desc">
+              仅对同源静态大 JPEG 释放 src 以减轻离屏负载，展开或回看时将重新加载原图；切档不会自动勾选。
+            </p>
+          </div>
+          <button
+            type="button"
+            class="lb-switch"
+            role="switch"
+            aria-label="可重取静态大图释放"
+            aria-checked={prefs.releaseMedia}
+            disabled={!canToggleAggressiveCards}
+            aria-disabled={busyKey !== null ? 'true' : undefined}
+            onClick={() => toggleFeature('releaseMedia', !prefs.releaseMedia)}
+          >
+            <span class="lb-switch-track">
+              <span class="lb-switch-thumb" />
+            </span>
+          </button>
+        </div>
+
+        <div class="lb-metrics">
+          <div class="lb-metric">
+            <span class="lb-metric-label">视觉折叠</span>
+            <span class="lb-metric-val lb-num">{p.cards.covered}</span>
+          </div>
+          <div class="lb-metric">
+            <span class="lb-metric-label">已 ACK 协作暂停</span>
+            <span class="lb-metric-val lb-num">{p.cards.suspended}</span>
+          </div>
+          <div class="lb-metric">
+            <span class="lb-metric-label">静态媒体已释放</span>
+            <span class="lb-metric-val lb-num">{p.cards.released}</span>
+          </div>
+          <div class="lb-metric">
+            <span class="lb-metric-label">正在唤醒</span>
+            <span class="lb-metric-val lb-num">{p.cards.waking}</span>
+          </div>
+        </div>
+
+        {p.cards.thUnmanaged > 0 ? (
+          <div class="lb-banner" data-tone="info" role="status">
+            <span class="lb-banner-title">酒馆助手卡片提示（{p.cards.thUnmanaged} 张未接入协作暂停）</span>
+            <span>未接入协作暂停，可前往酒馆助手设置调整其原生渲染深度（轻舟绝不代改酒馆助手配置或强拆卡片）。</span>
+          </div>
+        ) : null}
+
+        {p.cards.reason ? (
+          <div class="lb-banner" data-tone="warn" role="status">
+            <span>卡片减负退让说明：{formatMotionReason(p.cards.reason)}</span>
+          </div>
+        ) : null}
+      </section>
+
+      {/* 4. 流式防抢滚与局部可撤特效 */}
+      <section class="lb-card" aria-label="流式防抢滚与局部特效">
+        <div class="lb-switch-row">
+          <div>
+            <h2 class="lb-card-title">流式防抢滚保护</h2>
+            <p class="lb-card-desc">
+              优先利用酒馆原生滚动锁；仅在真实上滑手势与已排队底写冲突的极短窗内短租聊天滚动写入，不改任何原型。
+            </p>
+          </div>
+          <button
+            type="button"
+            class="lb-switch"
+            role="switch"
+            aria-label="流式防抢滚保护"
+            aria-checked={prefs.streamGuard}
+            aria-disabled={busyKey !== null ? 'true' : undefined}
+            onClick={() => toggleFeature('streamGuard', !prefs.streamGuard)}
+          >
+            <span class="lb-switch-track">
+              <span class="lb-switch-thumb" />
+            </span>
+          </button>
+        </div>
+
+        <div class="lb-row-top">
+          <span class="lb-badge" data-tone={p.stream.active ? 'accent' : 'default'}>
+            {p.stream.active ? '流式生成中' : '非流式态'}
+          </span>
+          {p.stream.reading && !p.stream.reason ? (
+            <span class="lb-badge" data-tone="success">
+              阅读位置保护中
+            </span>
+          ) : p.stream.reading && p.stream.reason ? (
+            <span class="lb-badge" data-tone="warn">
+              用户上滑阅读中（短窗保护已退让）
+            </span>
+          ) : null}
+          {p.stream.leased ? (
+            <span class="lb-badge" data-tone="warn">
+              短租防回底中
+            </span>
+          ) : null}
+          <span class="lb-badge lb-num">已拦截底写 {p.stream.blockedWrites} 次</span>
+          {p.stream.showFollow ? (
+            <button
+              type="button"
+              class="lb-btn"
+              data-variant="primary"
+              onClick={() => {
+                const acts = getActions();
+                if (!acts) return;
+                const res = acts.followChat();
+                if (!res.ok) setActionAlert(formatError(res.error));
+              }}
+            >
+              回到底部
+            </button>
+          ) : null}
+        </div>
+        <p class="lb-hint" style={{ margin: 0 }}>
+          说明：拦截底写次数仅反映手势冲突防护，不等同于帧率提升。
         </p>
+
+        {p.stream.reason ? (
+          <div class="lb-banner" data-tone="warn" role="status">
+            <span>防抢滚说明：{formatMotionReason(p.stream.reason)}</span>
+          </div>
+        ) : null}
+
+        <div class="lb-divider" />
+
+        <div class="lb-switch-row">
+          <div>
+            <div class="lb-row-name">折叠超长稳定代码块（&gt;260px，保留复制与键盘展开）</div>
+            <span class="lb-hint lb-num">当前已折叠：{p.effects.folded} 块</span>
+          </div>
+          <button
+            type="button"
+            class="lb-switch"
+            role="switch"
+            aria-label="折叠超长稳定代码块"
+            aria-checked={prefs.foldCode}
+            aria-disabled={busyKey !== null ? 'true' : undefined}
+            onClick={() => toggleFeature('foldCode', !prefs.foldCode)}
+          >
+            <span class="lb-switch-track">
+              <span class="lb-switch-thumb" />
+            </span>
+          </button>
+        </div>
+
+        <div class="lb-switch-row">
+          <div>
+            <div class="lb-row-name">局部降级高半径毛玻璃（blur ≥ 4px）</div>
+            <span class="lb-hint">实际生效：{p.effects.blur ? '已接管局部样式' : '未接管'}</span>
+          </div>
+          <button
+            type="button"
+            class="lb-switch"
+            role="switch"
+            aria-label="局部降级高半径毛玻璃"
+            aria-checked={prefs.reduceBlur}
+            aria-disabled={busyKey !== null ? 'true' : undefined}
+            onClick={() => toggleFeature('reduceBlur', !prefs.reduceBlur)}
+          >
+            <span class="lb-switch-track">
+              <span class="lb-switch-thumb" />
+            </span>
+          </button>
+        </div>
+
+        <div class="lb-switch-row">
+          <div>
+            <div class="lb-row-name">局部降级高半径阴影（模糊半径 ≥ 12px）</div>
+            <span class="lb-hint">实际生效：{p.effects.shadows ? '已接管局部样式' : '未接管'}</span>
+          </div>
+          <button
+            type="button"
+            class="lb-switch"
+            role="switch"
+            aria-label="局部降级高半径阴影"
+            aria-checked={prefs.reduceShadows}
+            aria-disabled={busyKey !== null ? 'true' : undefined}
+            onClick={() => toggleFeature('reduceShadows', !prefs.reduceShadows)}
+          >
+            <span class="lb-switch-track">
+              <span class="lb-switch-thumb" />
+            </span>
+          </button>
+        </div>
+
+        {p.effects.reason ? (
+          <div class="lb-banner" data-tone="warn" role="status">
+            <span>局部特效说明：{formatMotionReason(p.effects.reason)}</span>
+          </div>
+        ) : null}
+      </section>
+
+      {/* 5. 自适应补楼与宿主首屏加载量 */}
+      <section class="lb-card" aria-label="补楼与宿主首屏加载量">
+        <div class="lb-switch-row">
+          <div>
+            <h2 class="lb-card-title">触顶无感自适应补楼</h2>
+            <p class="lb-card-desc">
+              上滑距顶 400px 内单飞触发并按耗时自适应选批，仅补原可见锚点残差；保留酒馆原生「加载更多」按钮。
+            </p>
+          </div>
+          <button
+            type="button"
+            class="lb-switch"
+            role="switch"
+            aria-label="触顶无感自适应补楼"
+            aria-checked={prefs.autoHistory}
+            aria-disabled={busyKey !== null ? 'true' : undefined}
+            onClick={() => toggleFeature('autoHistory', !prefs.autoHistory)}
+          >
+            <span class="lb-switch-track">
+              <span class="lb-switch-thumb" />
+            </span>
+          </button>
+        </div>
+
+        <div class="lb-toolbar">
+          <button
+            type="button"
+            class="lb-btn"
+            aria-disabled={busyKey !== null || p.history.phase === 'loading' ? 'true' : undefined}
+            onClick={() => void runAsync('history:more', (acts) => acts.loadMoreHistory(20))}
+          >
+            {p.history.phase === 'loading' ? '补楼中…' : '分批补一页（20 条）'}
+          </button>
+          <span class="lb-badge lb-num">
+            最近已补 {p.history.loaded} 条 · 批量 {p.history.batch || '—'}
+          </span>
+        </div>
+
+        {p.history.reason ? (
+          <div class="lb-banner" data-tone="info" role="status">
+            <span>补楼状态：{formatHistoryReason(p.history.reason)}</span>
+          </div>
+        ) : null}
+
+        <div class="lb-divider" />
+
+        <div class="lb-card-head">
+          <div>
+            <div class="lb-row-name">SillyTavern 原生首屏加载量</div>
+            <p class="lb-card-desc">
+              默认只读展示，不偷偷改写。仅在你主动点击「应用首屏条数」时执行一次受控设置；发现外部修改立即放权。
+            </p>
+          </div>
+          <span class="lb-badge lb-num" data-tone="accent">
+            当前：{formatTruncation(state.hostTruncation)}
+          </span>
+        </div>
+
+        <div class="lb-banner" data-tone="info">
+          <span class="lb-banner-title">宿主原生路径</span>
+          <span>{state.hostTruncationGuide}</span>
+        </div>
+
+        <div class="lb-toolbar">
+          <input
+            type="number"
+            min={5}
+            max={1000}
+            step={5}
+            class="lb-input lb-num"
+            aria-label="下次加载起首屏条数"
+            aria-invalid={!truncValid}
+            value={truncInput}
+            onInput={(e) => setTruncInput((e.target as HTMLInputElement).value)}
+          />
+          <button
+            type="button"
+            class="lb-btn"
+            disabled={!truncValid}
+            aria-disabled={busyKey !== null ? 'true' : undefined}
+            onClick={() =>
+              void runAsync('trunc:apply', (acts) => acts.applyHostTruncation(parsedTrunc))
+            }
+          >
+            下次加载起设为 N
+          </button>
+          <button
+            type="button"
+            class="lb-btn"
+            disabled={p.truncation.phase !== 'owned'}
+            aria-disabled={busyKey !== null ? 'true' : undefined}
+            onClick={() => void runAsync('trunc:release', (acts) => acts.releaseHostTruncation())}
+          >
+            归还原值
+          </button>
+        </div>
+
+        <div class="lb-row-top">
+          <span class="lb-badge" data-tone={p.truncation.phase === 'owned' ? 'success' : 'default'}>
+            {p.truncation.phase === 'owned'
+              ? '托管中'
+              : p.truncation.phase === 'released'
+                ? '已释放托管'
+                : p.truncation.phase === 'blocked'
+                  ? '已退让'
+                  : '未托管'}
+          </span>
+          {p.truncation.previous !== null ? (
+            <span class="lb-badge lb-num">原值 {p.truncation.previous}</span>
+          ) : null}
+          {p.truncation.applied !== null ? (
+            <span class="lb-badge lb-num">已设 {p.truncation.applied}</span>
+          ) : null}
+          {p.truncation.revision > 0 ? (
+            <span class="lb-badge lb-num">修订 #{p.truncation.revision}</span>
+          ) : null}
+        </div>
+
+        {p.truncation.reason ? (
+          <div class="lb-banner" data-tone="warn" role="status">
+            <span>首屏托管说明：{formatTruncationReason(p.truncation.reason)}</span>
+          </div>
+        ) : null}
+      </section>
+
+      {/* 6. 外观主题（变色龙四态实底主题） */}
+      <section class="lb-card" aria-label="面板外观主题设置">
+        <div class="lb-card-head">
+          <div>
+            <h2 class="lb-card-title">面板外观主题（变色龙实底引擎）</h2>
+            <p class="lb-card-desc">
+              默认采样酒馆主色并混入 100% 不透明实底，所有文字与按钮态均通过 WCAG 4.5:1 对比度校验；换主题不重挂首屏托管。
+            </p>
+          </div>
+          <span class="lb-badge" data-tone="accent">
+            {formatThemeMode(prefs.themeMode)}
+          </span>
+        </div>
+
+        <div class="lb-seg" role="group" aria-label="选择轻舟面板外观主题">
+          {THEMES.map((mode) => (
+            <button
+              key={mode}
+              type="button"
+              class="lb-seg-btn"
+              aria-pressed={prefs.themeMode === mode}
+              aria-disabled={busyKey !== null ? 'true' : undefined}
+              onClick={() => void runAsync(`theme:${mode}`, (acts) => acts.setThemeMode(mode))}
+            >
+              {formatThemeMode(mode)}
+            </button>
+          ))}
+        </div>
       </section>
     </>
   );

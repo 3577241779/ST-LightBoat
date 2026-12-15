@@ -1,3 +1,4 @@
+import { scopedElement } from '../adapters/st/roots';
 import { h, render } from 'preact';
 import type { LightBoatController } from '../types/contract';
 import { LIGHTBOAT_META } from '../types/contract';
@@ -25,10 +26,24 @@ export interface ShadowPanelHandle {
 
 function isFocusableVisible(el: HTMLElement | null): el is HTMLElement {
   if (!el || !el.isConnected) return false;
-  if (el.hasAttribute('disabled')) return false;
+  if (el.hidden || el.hasAttribute('disabled')) return false;
   if (typeof el.focus !== 'function') return false;
-  const style = el.ownerDocument.defaultView?.getComputedStyle(el);
-  if (style && (style.display === 'none' || style.visibility === 'hidden')) return false;
+  const view = el.ownerDocument.defaultView;
+  let cur: HTMLElement | null = el;
+  while (cur) {
+    if (cur.hidden || (cur as HTMLElement & { inert?: boolean }).inert) return false;
+    const style = view?.getComputedStyle(cur);
+    if (style && (style.display === 'none' || style.visibility === 'hidden')) return false;
+    cur = cur.parentElement;
+  }
+  const hasLayout =
+    Boolean(view && view.innerWidth > 0) &&
+    typeof el.getBoundingClientRect === 'function' &&
+    el.ownerDocument.body.getBoundingClientRect().width > 0;
+  if (hasLayout) {
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return false;
+  }
   return true;
 }
 
@@ -44,6 +59,8 @@ export function createShadowPanelHost(
   let mountRoot: HTMLDivElement | null = null;
   let probeEl: HTMLDivElement | null = null;
   let unsubscribeViewport: (() => void) | null = null;
+  let unsubscribeController: (() => void) | null = null;
+  let lastMetrics: ViewportMetrics | null = null;
   let restoreSpec: RestoreFocusTarget = null;
   let layerHandlers: {
     readonly focusActiveLayer: () => void;
@@ -51,12 +68,22 @@ export function createShadowPanelHost(
     readonly enforceTopmostFocus: (target: Node | null) => void;
   } | null = null;
 
+  const currentThemeMode = () => {
+    const st = controller.getState();
+    return st.mode === 'normal' ? st.fluidity.perf.preferences.themeMode : 'auto';
+  };
+
   const applyThemeAndViewport = (metrics: ViewportMetrics) => {
     if (!hostEl) return;
-    const themeVars = themeToCssVars(resolveHostTheme(win, doc));
+    lastMetrics = metrics;
+    const mode = currentThemeMode();
+    const resolved = resolveHostTheme(win, doc, mode);
+    const themeVars = themeToCssVars(resolved);
     for (const [k, v] of Object.entries(themeVars)) {
       hostEl.style.setProperty(k, v);
     }
+    hostEl.setAttribute('data-theme-mode', resolved.mode);
+    hostEl.setAttribute('data-theme-tone', resolved.tone);
     hostEl.style.setProperty('--lb-vw', `${metrics.width}px`);
     hostEl.style.setProperty('--lb-vh', `${metrics.height}px`);
     hostEl.style.setProperty('--lb-top', `${metrics.offsetTop}px`);
@@ -144,7 +171,7 @@ export function createShadowPanelHost(
   const open = (explicitRestore?: RestoreFocusTarget) => {
     if (destroyed || opened) return;
 
-    const existing = doc.getElementById(MODAL_HOST_ID);
+    const existing = scopedElement(doc, MODAL_HOST_ID);
     if (existing && existing.getAttribute(OWNER_ATTR) !== '1') {
       // 撞名非轻舟节点：拒绝接管，不改动外部 DOM（R6）
       return;
@@ -199,6 +226,14 @@ export function createShadowPanelHost(
     const initial = measureViewport(win, doc, probe);
     renderApp(initial);
     unsubscribeViewport = subscribeViewport((metrics) => renderApp(metrics), win, doc, probe);
+    let lastAppliedTheme = currentThemeMode();
+    unsubscribeController = controller.subscribe((next) => {
+      const nextTheme = next.mode === 'normal' ? next.fluidity.perf.preferences.themeMode : 'auto';
+      if (nextTheme !== lastAppliedTheme && lastMetrics) {
+        lastAppliedTheme = nextTheme;
+        applyThemeAndViewport(lastMetrics);
+      }
+    });
   };
 
   const close = () => {
@@ -213,6 +248,11 @@ export function createShadowPanelHost(
       unsubscribeViewport();
       unsubscribeViewport = null;
     }
+    if (unsubscribeController) {
+      unsubscribeController();
+      unsubscribeController = null;
+    }
+    lastMetrics = null;
 
     if (mountRoot) {
       render(null, mountRoot);
@@ -233,6 +273,25 @@ export function createShadowPanelHost(
     const candidate = typeof spec === 'function' ? spec() : spec;
     if (isFocusableVisible(candidate)) {
       candidate.focus();
+      if (doc.activeElement === candidate) return;
+    }
+    // 触发源因宿主收起扩展抽屉而不可见时，回退至真实扩展顶栏或魔棒按钮，杜绝掉回 BODY（P1-04）
+    const extBtn = scopedElement(doc, 'extensions-settings-button');
+    if (extBtn instanceof HTMLElement) {
+      // ST 的 .drawer-toggle 只是外层 div，a11y.js 给内部图标设置 tabindex。
+      for (const toggle of [
+        extBtn.querySelector<HTMLElement>(':scope > .drawer-toggle > .drawer-icon'),
+        extBtn.querySelector<HTMLElement>(':scope > .drawer-toggle, :scope > button'),
+        extBtn,
+      ]) {
+        if (!isFocusableVisible(toggle)) continue;
+        toggle.focus();
+        if (doc.activeElement === toggle) return;
+      }
+    }
+    const wandBtn = scopedElement(doc, 'extensionsMenuButton');
+    if (wandBtn instanceof HTMLElement && isFocusableVisible(wandBtn)) {
+      wandBtn.focus();
     }
   };
 

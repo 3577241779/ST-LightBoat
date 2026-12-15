@@ -1,5 +1,13 @@
 import { LIGHTBOAT_LIMITS as L } from '../../types/contract';
 import type { HostMessage } from '../../adapters/stHost';
+import { record } from '../../kernel/results';
+
+export interface LayoutRevision {
+  readonly render: number;
+  readonly fonts: number;
+  readonly theme: number;
+  readonly layout: number;
+}
 export interface HeightEntry {
   readonly swipeKey: unknown;
   readonly contentVersion: unknown;
@@ -7,30 +15,86 @@ export interface HeightEntry {
   readonly typographyVersion: number;
   readonly heightPx: number;
   readonly node: HTMLElement;
+  readonly revision?: LayoutRevision;
 }
+function displayText(key: HostMessage) {
+  const value = record(key.extra) ? key.extra['display_text'] : undefined;
+  return typeof value === 'string' ? value : undefined;
+}
+type Sizes = {
+  nodeToken: number;
+  swipe: string | number | undefined;
+  content: string;
+  display: string | undefined;
+  typography: number;
+  revision: LayoutRevision | undefined;
+  samples: { width: number; height: number }[];
+};
+function matches(r: LayoutRevision | undefined, other: LayoutRevision | undefined) {
+  return (
+    r?.render === other?.render &&
+    r?.theme === other?.theme &&
+    r?.fonts === other?.fonts &&
+    r?.layout === other?.layout
+  );
+}
+/** 消息只持有标量快照和同一代次最多两个宽度。节点自身是独立弱键。 */
 export class HeightCache {
-  private cache = new WeakMap<HostMessage, HeightEntry>();
+  private cache = new WeakMap<HostMessage, Sizes>();
+  private nodes = new WeakMap<HTMLElement, number>();
+  private serial = 0;
   put(key: HostMessage, entry: HeightEntry) {
-    if (entry.heightPx > 0 && Number.isFinite(entry.heightPx) && entry.containerWidthPx > 0)
-      this.cache.set(key, { ...entry });
-    else this.cache.delete(key);
-  }
-  lookup(key: HostMessage, body: HTMLElement, width: number, version: number) {
-    const e = this.cache.get(key);
+    const {
+      swipeKey,
+      contentVersion: content,
+      node,
+      revision,
+      containerWidthPx: width,
+      heightPx: height,
+    } = entry;
     if (
-      e &&
-      e.node === body &&
-      e.swipeKey === key.swipe_id &&
-      e.contentVersion === key.mes &&
-      e.containerWidthPx === width &&
-      e.typographyVersion === version
-    )
-      return e.heightPx;
-    this.cache.delete(key);
-    return null;
+      !(height > 0 && Number.isFinite(height) && width > 0 && Number.isFinite(width)) ||
+      !(typeof swipeKey === 'number' || typeof swipeKey === 'string' || swipeKey === undefined) ||
+      typeof content !== 'string' ||
+      key.mes !== content ||
+      swipeKey !== key.swipe_id
+    ) {
+      this.cache.delete(key);
+      return;
+    }
+    const nodeToken = this.nodes.get(node) ?? ++this.serial;
+    this.nodes.set(node, nodeToken);
+    const prev = this.valid(key, node, entry.typographyVersion, revision);
+    const samples = prev?.samples.filter((s) => s.width !== width).slice(-1) ?? [];
+    samples.push({ width, height });
+    this.cache.set(key, {
+      nodeToken,
+      swipe: swipeKey,
+      content,
+      display: displayText(key),
+      typography: entry.typographyVersion,
+      revision: revision && { ...revision },
+      samples,
+    });
+  }
+  private valid(key: HostMessage, node: HTMLElement, version: number, revision?: LayoutRevision) {
+    const e = this.cache.get(key);
+    return e &&
+      e.nodeToken === this.nodes.get(node) &&
+      e.swipe === key.swipe_id &&
+      e.content === key.mes &&
+      e.display === displayText(key) &&
+      e.typography === version &&
+      matches(e.revision, revision)
+      ? e
+      : undefined;
+  }
+  lookup(key: HostMessage, node: HTMLElement, width: number, version: number, revision?: LayoutRevision) {
+    return this.valid(key, node, version, revision)?.samples.find((s) => s.width === width)?.height ?? null;
   }
   reset() {
     this.cache = new WeakMap();
+    this.nodes = new WeakMap();
   }
 }
 
@@ -51,6 +115,7 @@ export function inspectShell(
   foreign: boolean,
   owned?: (node: Element) => boolean,
   hiddenCheckbox?: (node: Element) => boolean,
+  ownedHeight?: (node: Element) => boolean,
 ): Inspection {
   const unknown = { reason: 'unsupportedOrUnknown' } as const;
   const mixed = { reason: 'interactiveOrMedia' } as const;
@@ -65,7 +130,12 @@ export function inspectShell(
   const body = bodies[0];
   if (!row.matches('.mes') || bodies.length !== 1 || !body || !body.textContent?.trim()) return unknown;
   if (
-    Array.from(body.attributes).some((attr) => attr.name !== 'class' && attr.name !== 'style') ||
+    Array.from(body.attributes).some(
+      (attr) =>
+        attr.name !== 'class' &&
+        attr.name !== 'style' &&
+        !(attr.name === 'data-lb-height-src' && ownedHeight?.(body)),
+    ) ||
     Array.from(body.classList).some((name) => name !== 'mes_text' && name !== 'st-lightboat-cv-skip')
   )
     return unknown;

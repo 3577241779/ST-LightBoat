@@ -1,3 +1,15 @@
+import { scopedElement } from '../adapters/st/roots';
+import type { ThemeMode } from '../types/perfPorts';
+import {
+  contrastRatio,
+  DARK_THEME,
+  parseCssColor,
+  resolveChameleonTheme,
+  themeToCssVars,
+  type ParsedRgba,
+  type ResolvedThemeTokens,
+} from './themeChameleon';
+export { contrastRatio, parseCssColor, themeToCssVars, type ParsedRgba, type ResolvedThemeTokens };
 /**
  * UI 独占视口、断点、全祖先链变换补偿与宿主主题 WCAG 对比度探测模块
  * （R6 契约：仅由 src/ui/* 使用，核心层绝不监听视口）。
@@ -16,30 +28,6 @@ export interface ViewportMetrics {
   readonly narrow: boolean;
   readonly short: boolean;
   readonly reducedMotion: boolean;
-}
-
-export interface ResolvedThemeTokens {
-  readonly tone: 'dark' | 'light';
-  readonly surfaceBg: string;
-  readonly cardBg: string;
-  readonly cardAltBg: string;
-  readonly border: string;
-  readonly textPrimary: string;
-  readonly textSecondary: string;
-  readonly textMuted: string;
-  readonly accent: string;
-  readonly accentHover: string;
-  readonly accentSoft: string;
-  readonly accentText: string;
-  readonly success: string;
-  readonly successSoft: string;
-  readonly warn: string;
-  readonly warnSoft: string;
-  readonly danger: string;
-  readonly dangerSoft: string;
-  readonly backdrop: string;
-  readonly inputBg: string;
-  readonly fallbackApplied: boolean;
 }
 
 /**
@@ -308,7 +296,7 @@ export function subscribeViewport(
 
   const bindCustomStyle = () => {
     if (typeof MutationObserver === 'undefined') return;
-    const el = doc.getElementById('custom-style');
+    const el = scopedElement(doc, 'custom-style');
     if (el === observedCustomStyle) return;
     customStyleObserver?.disconnect();
     customStyleObserver = null;
@@ -372,120 +360,6 @@ export function subscribeViewport(
   };
 }
 
-export interface ParsedRgba {
-  readonly r: number;
-  readonly g: number;
-  readonly b: number;
-  readonly a: number;
-}
-
-export function parseCssColor(raw: string | null | undefined): ParsedRgba | null {
-  if (!raw) return null;
-  const s = raw.trim().toLowerCase();
-  if (!s || s === 'transparent' || s === 'none') return null;
-
-  const hex = /^#([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.exec(s);
-  if (hex) {
-    const h = hex[1]!;
-    if (h.length === 3 || h.length === 4) {
-      const r = parseInt(h[0]! + h[0]!, 16);
-      const g = parseInt(h[1]! + h[1]!, 16);
-      const b = parseInt(h[2]! + h[2]!, 16);
-      const a = h.length === 4 ? parseInt(h[3]! + h[3]!, 16) / 255 : 1;
-      return { r, g, b, a };
-    }
-    const r = parseInt(h.slice(0, 2), 16);
-    const g = parseInt(h.slice(2, 4), 16);
-    const b = parseInt(h.slice(4, 6), 16);
-    const a = h.length === 8 ? parseInt(h.slice(6, 8), 16) / 255 : 1;
-    return { r, g, b, a };
-  }
-
-  const fn = /^rgba?\(\s*([\d.]+)\s*[,\s]\s*([\d.]+)\s*[,\s]\s*([\d.]+)(?:\s*[,/]\s*([\d.]+%?))?\s*\)$/.exec(
-    s,
-  );
-  if (fn) {
-    const r = Math.min(255, Math.max(0, Number(fn[1])));
-    const g = Math.min(255, Math.max(0, Number(fn[2])));
-    const b = Math.min(255, Math.max(0, Number(fn[3])));
-    let a = 1;
-    if (fn[4]) {
-      a = fn[4].endsWith('%') ? Number(fn[4].slice(0, -1)) / 100 : Number(fn[4]);
-    }
-    if ([r, g, b, a].every(Number.isFinite)) {
-      return { r, g, b, a: Math.min(1, Math.max(0, a)) };
-    }
-  }
-  return null;
-}
-
-function relativeLuminance(c: ParsedRgba): number {
-  const lin = (ch: number) => {
-    const v = ch / 255;
-    return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
-  };
-  return 0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b);
-}
-
-/** WCAG 2.1 相对对比度（1.0 – 21.0） */
-export function contrastRatio(fg: ParsedRgba, bg: ParsedRgba): number {
-  const l1 = relativeLuminance(fg);
-  const l2 = relativeLuminance(bg);
-  const lighter = Math.max(l1, l2);
-  const darker = Math.min(l1, l2);
-  return (lighter + 0.05) / (darker + 0.05);
-}
-
-/** 100% 不透明高对比暗色兜底（全组文字/标签/主按钮默认与悬停对比度均 >= 7:1） */
-const DARK_FALLBACK: ResolvedThemeTokens = {
-  tone: 'dark',
-  surfaceBg: '#111622',
-  cardBg: '#1a2234',
-  cardAltBg: '#0f1522',
-  border: '#334155',
-  textPrimary: '#f1f5f9',
-  textSecondary: '#cbd5e1',
-  textMuted: '#9fb0c7',
-  accent: '#38bdf8',
-  accentHover: '#7dd3fc',
-  accentSoft: '#102a43',
-  accentText: '#062033',
-  success: '#6ee7b7',
-  successSoft: '#0b2e26',
-  warn: '#fcd34d',
-  warnSoft: '#332508',
-  danger: '#fda4af',
-  dangerSoft: '#3b101b',
-  backdrop: 'rgba(5, 9, 18, 0.72)',
-  inputBg: '#0b101c',
-  fallbackApplied: true,
-};
-
-/** 100% 不透明高对比亮色兜底（全组文字/标签/主按钮默认与悬停对比度均 >= 4.5:1） */
-const LIGHT_FALLBACK: ResolvedThemeTokens = {
-  tone: 'light',
-  surfaceBg: '#f8fafc',
-  cardBg: '#ffffff',
-  cardAltBg: '#f1f5f9',
-  border: '#cbd5e1',
-  textPrimary: '#0f172a',
-  textSecondary: '#334155',
-  textMuted: '#475569',
-  accent: '#0369a1',
-  accentHover: '#075985',
-  accentSoft: '#e0f2fe',
-  accentText: '#ffffff',
-  success: '#047857',
-  successSoft: '#d1fae5',
-  warn: '#92400e',
-  warnSoft: '#fef3c7',
-  danger: '#be123c',
-  dangerSoft: '#ffe4e6',
-  backdrop: 'rgba(15, 23, 42, 0.52)',
-  inputBg: '#ffffff',
-  fallbackApplied: true,
-};
-
 function hasVisibleBackgroundImage(el: Element | null, win: Window): boolean {
   if (!el) return false;
   try {
@@ -497,89 +371,44 @@ function hasVisibleBackgroundImage(el: Element | null, win: Window): boolean {
   }
 }
 
-function passesPaletteContrast(bg: ParsedRgba, palette: ResolvedThemeTokens): boolean {
-  const fgPrimary = parseCssColor(palette.textPrimary);
-  const fgMuted = parseCssColor(palette.textMuted);
-  const fgAccent = parseCssColor(palette.accent);
-  const fgDanger = parseCssColor(palette.danger);
-  if (!fgPrimary || !fgMuted || !fgAccent || !fgDanger) return false;
-  return (
-    contrastRatio(fgPrimary, bg) >= 7.0 &&
-    contrastRatio(fgMuted, bg) >= 4.5 &&
-    contrastRatio(fgAccent, bg) >= 4.5 &&
-    contrastRatio(fgDanger, bg) >= 4.5
-  );
-}
-
 /**
- * 探测宿主酒馆主题变量与背景层（含 ST 原生 #bg1 / #bg_custom / body）；
- * 若为空、半透明（alpha < 0.95）、存在图片/渐变背景，或与文字/主色对比度不足 4.5:1，
- * 强制启用 100% 不透明高对比固定底板。
+ * 探测宿主酒馆主题变量与背景层（含 ST 原生 #bg1 / #bg_custom / body），
+ * 经变色龙主题引擎产出 100% 不透明且通过 WCAG 2.1（正文 >=4.5:1，非文本边界 >=3:1）校验的调色板。
  */
-export function resolveHostTheme(win: Window = window, doc: Document = document): ResolvedThemeTokens {
+export function resolveHostTheme(
+  win: Window = window,
+  doc: Document = document,
+  mode: ThemeMode = 'auto',
+): ResolvedThemeTokens {
   try {
     const rootStyle = win.getComputedStyle(doc.documentElement);
     const bodyStyle = doc.body ? win.getComputedStyle(doc.body) : null;
 
-    const rawBlurTint = rootStyle.getPropertyValue('--SmartThemeBlurTintColor').trim();
-    const rawBodyColor = rootStyle.getPropertyValue('--SmartThemeBodyColor').trim();
-    const rawBg = bodyStyle?.backgroundColor ?? '';
+    const readVar = (name: string): string => {
+      const fromRoot = rootStyle.getPropertyValue(name)?.trim() ?? '';
+      if (fromRoot) return fromRoot;
+      return bodyStyle?.getPropertyValue?.(name)?.trim() ?? '';
+    };
 
-    const bgColor = parseCssColor(rawBlurTint) ?? parseCssColor(rawBg);
-    const textColor = parseCssColor(rawBodyColor);
-
-    let tone: 'dark' | 'light' = 'dark';
-    if (bgColor && bgColor.a >= 0.3) {
-      tone = relativeLuminance(bgColor) > 0.45 ? 'light' : 'dark';
-    } else if (textColor) {
-      tone = relativeLuminance(textColor) < 0.35 ? 'light' : 'dark';
-    }
-
-    const base = tone === 'light' ? LIGHT_FALLBACK : DARK_FALLBACK;
     const hasBgLayerImage =
       hasVisibleBackgroundImage(doc.body, win) ||
-      hasVisibleBackgroundImage(doc.getElementById('bg1'), win) ||
-      hasVisibleBackgroundImage(doc.getElementById('bg_custom'), win);
+      hasVisibleBackgroundImage(scopedElement(doc, 'bg1'), win) ||
+      hasVisibleBackgroundImage(scopedElement(doc, 'bg_custom'), win);
 
-    if (!bgColor || bgColor.a < 0.95 || hasBgLayerImage) {
-      return base;
-    }
-
-    const solidCandidate: ParsedRgba = { r: bgColor.r, g: bgColor.g, b: bgColor.b, a: 1 };
-    if (!passesPaletteContrast(solidCandidate, base)) {
-      return base;
-    }
-
-    return {
-      ...base,
-      surfaceBg: `rgb(${Math.round(bgColor.r)}, ${Math.round(bgColor.g)}, ${Math.round(bgColor.b)})`,
-      fallbackApplied: false,
-    };
+    return resolveChameleonTheme(
+      {
+        blurTint: parseCssColor(readVar('--SmartThemeBlurTintColor')),
+        bodyBg: parseCssColor(bodyStyle?.backgroundColor ?? ''),
+        bodyText: parseCssColor(readVar('--SmartThemeBodyColor')),
+        border: parseCssColor(readVar('--SmartThemeBorderColor')),
+        quote: parseCssColor(readVar('--SmartThemeQuoteColor')),
+        em: parseCssColor(readVar('--SmartThemeEmColor')),
+        shadow: parseCssColor(readVar('--SmartThemeShadowColor')),
+        hasBgLayerImage,
+      },
+      mode,
+    );
   } catch {
-    return DARK_FALLBACK;
+    return DARK_THEME;
   }
-}
-
-export function themeToCssVars(t: ResolvedThemeTokens): Record<string, string> {
-  return {
-    '--lb-surface': t.surfaceBg,
-    '--lb-card': t.cardBg,
-    '--lb-card-alt': t.cardAltBg,
-    '--lb-border': t.border,
-    '--lb-text': t.textPrimary,
-    '--lb-text-2': t.textSecondary,
-    '--lb-muted': t.textMuted,
-    '--lb-accent': t.accent,
-    '--lb-accent-hover': t.accentHover,
-    '--lb-accent-soft': t.accentSoft,
-    '--lb-accent-text': t.accentText,
-    '--lb-success': t.success,
-    '--lb-success-soft': t.successSoft,
-    '--lb-warn': t.warn,
-    '--lb-warn-soft': t.warnSoft,
-    '--lb-danger': t.danger,
-    '--lb-danger-soft': t.dangerSoft,
-    '--lb-backdrop': t.backdrop,
-    '--lb-input': t.inputBg,
-  };
 }

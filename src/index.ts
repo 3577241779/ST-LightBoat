@@ -1,5 +1,5 @@
 /**
- * 轻舟 (ST-LightBoat) v0.1 唯一入口。
+ * 轻舟 (ST-LightBoat) Next 唯一入口。
  *
  * 硬规则：
  * 1. 顶层仅静态导入 safeMode.ts 与纯类型，严禁静态导入或顶层立即动态导入 Preact、createController 或业务引擎。
@@ -99,24 +99,29 @@ export function startLightBoat(
         return fullTeardown;
       }
 
-      // 路径 B：正常按需加载受控适配、核心与 Shadow DOM UI
+      // 路径 B：在业务块之前隔离持久直通与不可读配置。
       await waitForDomReady(doc);
       if (!isCurrent()) return fullTeardown;
 
-      const [{ createLiveHostBindings }, { createShadowPanelHost }, { mountLightBoatEntries }] =
-        await Promise.all([
-          import('./adapters/bootstrap1191'),
-          import('./ui/shadowHost'),
-          import('./ui/mount'),
-        ]);
+      const { preflight } = await import('./adapters/st/preflight');
+      if (!isCurrent()) return fullTeardown;
+      const gate = await preflight(isCurrent);
+      if (!isCurrent()) return fullTeardown;
+      if (gate.kind !== 'normal') {
+        const { mountColdSafeRecoveryCard } = await import('./ui/safeEntry');
+        if (!isCurrent()) return fullTeardown;
+        resources.push(mountColdSafeRecoveryCard(gate, doc));
+        return fullTeardown;
+      }
+
+      const [{ createLiveHostBindings }, { mountLightBoatEntries, createEntryService }] =
+        await Promise.all([import('./adapters/bootstrap1191'), import('./ui/mount')]);
       if (!isCurrent()) return fullTeardown;
 
       const booted = await bootLightBoat(
-        async () => ({
-          host: await createLiveHostBindings(doc),
-          document: doc,
-        }),
+        async () => ({ host: await createLiveHostBindings(doc), document: doc }),
         search,
+        () => isCurrent() && gate.current(),
       );
 
       if (!isCurrent()) {
@@ -127,7 +132,9 @@ export function startLightBoat(
       if (!('subscribe' in booted)) {
         const { mountColdSafeRecoveryCard } = await import('./ui/safeEntry');
         if (!isCurrent()) return fullTeardown;
-        const unmountCard = mountColdSafeRecoveryCard(booted, doc);
+        const unmountCard = mountColdSafeRecoveryCard({
+          kind: 'config_safe', getRecoveryInstructions: () => '启动期间配置或账户变动，请重载。',
+        }, doc);
         resources.push(unmountCard);
         return fullTeardown;
       }
@@ -135,7 +142,12 @@ export function startLightBoat(
       const controller: LightBoatController = booted;
       resources.push(() => controller.destroy());
 
-      const panel = createShadowPanelHost(controller, win, doc);
+      const panel = createEntryService(controller, async () => {
+        if (!isCurrent()) throw Error('stale');
+        const { createShadowPanelHost } = await import('./ui/shadowHost');
+        if (!isCurrent()) throw Error('stale');
+        return createShadowPanelHost(controller, win, doc);
+      });
       resources.push(() => panel.destroy());
 
       const entries = mountLightBoatEntries({ controller, panel, doc, win });

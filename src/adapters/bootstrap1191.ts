@@ -1,3 +1,4 @@
+import { chatRoot, uniqueChat } from './st/roots';
 /** 只从当前扩展所在的 ST 资源根加载 1.19.1 的规范模块，不猜目录深度。 */
 import {
   bind1191,
@@ -108,8 +109,8 @@ export async function createLiveHostBindings(
         return {
           loaded,
           switching,
-          editing: !!doc.querySelector(
-            '#chat #curEditTextarea, #chat .reasoning_edit_textarea, #chat .edit_textarea, #chat [contenteditable="true"]',
+          editing: !!chatRoot(doc)?.querySelector(
+            '#curEditTextarea,.reasoning_edit_textarea,.edit_textarea,[contenteditable="true"]',
           ),
           otherWriter: otherWriter(),
         };
@@ -123,6 +124,24 @@ export async function createLiveHostBindings(
   return {
     ...bindings,
     ...verified,
+    chatElement: () => script?.['chatElement'],
+    processor: () => script?.['streamingProcessor'],
+    ...(typeof script?.['showMoreMessages'] === 'function'
+      ? {
+          async more(count: number) {
+            const method = script['showMoreMessages'];
+            if (
+              typeof method !== 'function' ||
+              !uniqueChat(doc, script['chatElement']) ||
+              !Number.isSafeInteger(count) ||
+              count < 1 ||
+              count > 1000
+            )
+              throw Error('unsupported');
+            await method(count);
+          },
+        }
+      : {}),
     currentCharacter: (id) => {
       const characters = script?.['characters'];
       return Array.isArray(characters) ? characters[Number(id)] : undefined;
