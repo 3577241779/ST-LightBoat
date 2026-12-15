@@ -14,6 +14,7 @@ import { LIGHTBOAT_META } from '../types/contract';
 import { formatError, formatPreferenceBanner, formatTruncationReason } from './copy';
 import type { ViewportMetrics } from './viewport';
 import { CleanupConfirmModal } from './components/CleanupConfirmModal';
+import { CommandPaletteModal, type PaletteCommand } from './components/CommandPaletteModal';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { HidePreviewModal, isHidePreviewModalOpen } from './components/HidePreviewModal';
 import { RecoveryView } from './components/RecoveryView';
@@ -22,8 +23,9 @@ import { FluidityTab } from './tabs/FluidityTab';
 import { ContextTab } from './tabs/ContextTab';
 import { TypographyTab } from './tabs/TypographyTab';
 import { CleanerTab } from './tabs/CleanerTab';
+import { TelemetryTab } from './tabs/TelemetryTab';
 
-export type LightBoatTabId = 'fluidity' | 'context' | 'typography' | 'cleaner';
+export type LightBoatTabId = 'fluidity' | 'context' | 'typography' | 'cleaner' | 'telemetry';
 
 export interface AppProps {
   readonly controller: LightBoatController;
@@ -39,7 +41,7 @@ export interface AppProps {
 
 type ConfirmAction =
   | null
-  | { readonly kind: 'delete_font'; readonly font: LocalFontSummary }
+  | { readonly kind: 'delete_font'; readonly font: LocalFontSummary; readonly boundInLayers: boolean }
   | { readonly kind: 'reset_prefs' }
   | { readonly kind: 'enter_safe_mode' }
   | {
@@ -58,9 +60,17 @@ type ConfirmAction =
 const TABS: readonly { readonly id: LightBoatTabId; readonly full: string; readonly short: string }[] = [
   { id: 'fluidity', full: '流畅性能', short: '性能' },
   { id: 'context', full: '藏楼整理', short: '藏楼' },
-  { id: 'typography', full: '安心字体', short: '字体' },
-  { id: 'cleaner', full: '存储体检', short: '体检' },
+  { id: 'typography', full: '沉浸排版', short: '排版' },
+  { id: 'cleaner', full: '存储体检', short: '清理' },
+  { id: 'telemetry', full: '性能透视', short: '透视' },
 ];
+
+function isEditableElement(el: Element | null): boolean {
+  if (!el || !(el instanceof HTMLElement)) return false;
+  const tag = el.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  return el.isContentEditable;
+}
 
 function isElementVisible(el: HTMLElement | null): el is HTMLElement {
   if (!el || !el.isConnected) return false;
@@ -94,6 +104,7 @@ export function App(props: AppProps) {
   } | null>(null);
   const [hiddenInFlightRev, setHiddenInFlightRev] = useState<PreviewRevision | null>(null);
   const [exportPayload, setExportPayload] = useState<PortableBackup | null>(null);
+  const [paletteOpen, setPaletteOpen] = useState(false);
 
   const shellRef = useRef<HTMLDivElement>(null);
   const closeBtnRef = useRef<HTMLButtonElement>(null);
@@ -102,8 +113,10 @@ export function App(props: AppProps) {
   // 按层记录实际触发元素，取消或被动过期后准确还焦，绝不掉回宿主 BODY（P1-04）
   const confirmTriggerRef = useRef<HTMLElement | null>(null);
   const previewTriggerRef = useRef<HTMLElement | null>(null);
+  const paletteTriggerRef = useRef<HTMLElement | null>(null);
   const prevConfirmOpenRef = useRef(false);
   const prevPreviewOpenRef = useRef(false);
+  const prevPaletteOpenRef = useRef(false);
 
   // P0-04：跨修订按住 Space/Enter 拦截器
   const heldSubmitKeyRef = useRef(false);
@@ -223,7 +236,11 @@ export function App(props: AppProps) {
   const cleanupModalVisible = activeCleanupPreview !== null;
 
   const hasSubModal =
-    confirmAction !== null || hideModalVisible || unhideModalVisible || cleanupModalVisible;
+    confirmAction !== null ||
+    hideModalVisible ||
+    unhideModalVisible ||
+    cleanupModalVisible ||
+    paletteOpen;
 
   // 二级弹层打开期间同步给后层主壳施加/解除 inert，确保早于任何聚焦恢复且零帧窗口（P1-04）
   useLayoutEffect(() => {
@@ -270,6 +287,32 @@ export function App(props: AppProps) {
     }
     prevPreviewOpenRef.current = hideModalVisible;
   }, [hideModalVisible, confirmAction, shadowRoot]);
+
+  // 快捷命令面板关闭后还焦给实际触发元素
+  useEffect(() => {
+    if (prevPaletteOpenRef.current && !paletteOpen) {
+      const target = paletteTriggerRef.current;
+      paletteTriggerRef.current = null;
+      if (confirmAction === null && !hideModalVisible && !unhideModalVisible && !cleanupModalVisible) {
+        restoreFocusWithinShadow(target);
+      }
+    }
+    prevPaletteOpenRef.current = paletteOpen;
+  }, [paletteOpen, confirmAction, hideModalVisible, unhideModalVisible, cleanupModalVisible]);
+
+  // 切入非正常模式时自动关闭命令面板
+  useEffect(() => {
+    if (state.mode !== 'normal' && paletteOpen) {
+      setPaletteOpen(false);
+    }
+  }, [state.mode, paletteOpen]);
+
+  const openPalette = () => {
+    if (state.mode !== 'normal' || hasSubModal) return;
+    const active = shadowRoot.activeElement;
+    paletteTriggerRef.current = active instanceof HTMLElement ? active : null;
+    setPaletteOpen(true);
+  };
 
   const openConfirm = (action: Exclude<ConfirmAction, null>) => {
     const active = shadowRoot.activeElement;
@@ -326,6 +369,10 @@ export function App(props: AppProps) {
       if (!confirmBusy) {
         setConfirmAction(null);
       }
+      return;
+    }
+    if (paletteOpen) {
+      setPaletteOpen(false);
       return;
     }
     if (cleanupModalVisible && activeCleanupPreview !== null) {
@@ -499,6 +546,23 @@ export function App(props: AppProps) {
       return;
     }
 
+    if (
+      (e.ctrlKey || e.metaKey) &&
+      !e.altKey &&
+      !e.shiftKey &&
+      e.key.toLowerCase() === 'k' &&
+      state.mode === 'normal' &&
+      !hasSubModal
+    ) {
+      const targetEl = e.target instanceof Element ? e.target : null;
+      const activeEl = shadowRoot.activeElement;
+      if (!isEditableElement(targetEl) && !isEditableElement(activeEl)) {
+        e.preventDefault();
+        openPalette();
+        return;
+      }
+    }
+
     if (e.key === 'Tab' && !hasSubModal && shellRef.current) {
       const list = getFocusableElements(shellRef.current);
       if (list.length === 0) return;
@@ -549,7 +613,9 @@ export function App(props: AppProps) {
       : confirmAction.kind === 'delete_font'
         ? {
             title: '确认删除本地字体',
-            description: `即将从当前账户的本机字体库中删除「${confirmAction.font.displayName}」。若该字体正在生效，轻舟会自动撤销其页面注册并回退至跟随主题。`,
+            description: confirmAction.boundInLayers
+              ? `即将从当前账户的本机字体库中删除「${confirmAction.font.displayName}」。该字体已绑定至高级分层排版，删除后高级层将整体恢复默认并撤销其页面注册。`
+              : `即将从当前账户的本机字体库中删除「${confirmAction.font.displayName}」。若该字体正在生效，轻舟会自动撤销其页面注册并回退至跟随主题。`,
             note: '此操作仅删除轻舟自建 IndexedDB 中的该条记录，不可撤销；删除前请先自行保留本地字体源文件。',
             confirmLabel: '确认删除',
             tone: 'danger' as const,
@@ -630,6 +696,14 @@ export function App(props: AppProps) {
           <div class="lb-header-actions">
             {normalActions ? (
               <>
+                <button
+                  type="button"
+                  class="lb-btn"
+                  title="打开快捷命令面板（面板内非输入态按 Ctrl/Cmd+K）"
+                  onClick={openPalette}
+                >
+                  {viewport.narrow ? '⌘' : '⌘ 命令'}
+                </button>
                 <button
                   type="button"
                   class="lb-btn"
@@ -745,10 +819,17 @@ export function App(props: AppProps) {
               ) : activeTab === 'typography' ? (
                 <TypographyTab
                   state={state.typography}
-                  actions={normalActions}
-                  onRequestDeleteFont={(font) => openConfirm({ kind: 'delete_font', font })}
+                  instanceGeneration={state.instanceGeneration}
+                  getActions={() =>
+                    controller.mode === 'normal' && controller.actions.kind === 'business'
+                      ? controller.actions
+                      : null
+                  }
+                  onRequestDeleteFont={(font, boundInLayers) =>
+                    openConfirm({ kind: 'delete_font', font, boundInLayers })
+                  }
                 />
-              ) : (
+              ) : activeTab === 'cleaner' ? (
                 <CleanerTab
                   state={state.cleaner}
                   getActions={() =>
@@ -759,18 +840,149 @@ export function App(props: AppProps) {
                   exportPayload={exportPayload}
                   onClearExportPayload={() => setExportPayload(null)}
                 />
+              ) : (
+                <TelemetryTab
+                  state={state.telemetry}
+                  getActions={() =>
+                    controller.mode === 'normal' && controller.actions.kind === 'business'
+                      ? controller.actions
+                      : null
+                  }
+                />
               )}
             </div>
           ) : null}
         </main>
 
         <footer class="lb-footer">
-          <span>独立微内核优化 · 零宿主文件改写 · 零请求拦截</span>
+          <span>独立微内核优化 · 零宿主文件改写 · 流量旁路默认关闭</span>
           <span class="lb-num">
             {viewport.mode === 'desktop' ? '桌面居中' : '紧凑全屏'} · {viewport.width}×{viewport.height}
           </span>
         </footer>
       </div>
+
+      {state.mode === 'normal' && paletteOpen ? (
+        <CommandPaletteModal
+          commands={(() => {
+            const getActs = () =>
+              controller.mode === 'normal' && controller.actions.kind === 'business'
+                ? controller.actions
+                : null;
+            const list: PaletteCommand[] = [
+              {
+                id: 'tab-fluidity',
+                group: '导航',
+                title: '切换至流畅性能',
+                hint: '调节档位、历史补楼、卡片折叠与防抢滚',
+                keywords: 'fluidity perf 流畅 性能 档位',
+                run: () => setActiveTab('fluidity'),
+              },
+              {
+                id: 'tab-context',
+                group: '导航',
+                title: '切换至藏楼整理',
+                hint: 'Pin 钉选、自动步进、批藏与解藏预览',
+                keywords: 'context hide unhide pin 藏楼 隐藏 解藏',
+                run: () => setActiveTab('context'),
+              },
+              {
+                id: 'tab-typography',
+                group: '导航',
+                title: '切换至沉浸排版与字体',
+                hint: '五层安全字体、沉浸阅读预设与本地字体库',
+                keywords: 'typography font reading 排版 字体 阅读',
+                run: () => setActiveTab('typography'),
+              },
+              {
+                id: 'tab-cleaner',
+                group: '导航',
+                title: '切换至存储体检与 SafeVault 回收站',
+                hint: '扫描 4 域存储、备份清理与还原导出',
+                keywords: 'cleaner storage vault 清理 体检 回收站',
+                run: () => setActiveTab('cleaner'),
+              },
+              {
+                id: 'tab-telemetry',
+                group: '导航',
+                title: '切换至性能透视与流量观测',
+                hint: '查看只读 TTFT、Prompt 分桶 Diff 与按需流量元数据',
+                keywords: 'telemetry token ttft traffic fetch 透视 流量 遥测',
+                run: () => setActiveTab('telemetry'),
+              },
+              {
+                id: 'preset-balanced',
+                group: '流畅档位',
+                title: '应用流畅档位：均衡',
+                hint: '启用安全补楼、卡片视觉折叠与流式防抢滚',
+                keywords: 'balanced 均衡 流畅',
+                run: () => void getActs()?.setPerfPreset('balanced'),
+              },
+              {
+                id: 'preset-aggressive',
+                group: '流畅档位',
+                title: '应用流畅档位：极速',
+                hint: '开启协作暂停、静态图回收与重特效减负',
+                keywords: 'aggressive 极速 流畅',
+                run: () => void getActs()?.setPerfPreset('aggressive'),
+              },
+              {
+                id: 'preset-conservative',
+                group: '流畅档位',
+                title: '应用流畅档位：保守',
+                hint: '仅保留最小纯文本减绘，关闭增强模块',
+                keywords: 'conservative 保守 流畅',
+                run: () => void getActs()?.setPerfPreset('conservative'),
+              },
+              {
+                id: 'reading-novel',
+                group: '沉浸阅读',
+                title: '阅读预设：网文沉浸',
+                hint: '段距 1.2em · 首行缩进 2em · 宽 720px（需开启安心字体总开关）',
+                keywords: 'novel 网文 沉浸 阅读',
+                run: () => {
+                  setActiveTab('typography');
+                  const res = getActs()?.setReadingPreset('novel');
+                  if (res && !res.ok) setGlobalNotice({ tone: 'warn', text: formatError(res.error) });
+                },
+              },
+              {
+                id: 'reading-default',
+                group: '沉浸阅读',
+                title: '阅读预设：恢复原版默认',
+                hint: '撤除沉浸阅读调整，恢复宿主默认排布',
+                keywords: 'default 原版 阅读 恢复',
+                run: () => {
+                  const res = getActs()?.setReadingPreset('default');
+                  if (res && !res.ok) setGlobalNotice({ tone: 'warn', text: formatError(res.error) });
+                },
+              },
+              {
+                id: 'action-hide-preview',
+                group: '安全流程',
+                title: '打开批量藏楼预览（遵循二次确认）',
+                hint: '切至藏楼页并按当前保留条数拉起只读/待确认预览',
+                keywords: 'hide preview 批藏 预览',
+                run: () => {
+                  setActiveTab('context');
+                  const res = getActs()?.openBatchHidePreview();
+                  if (res && !res.ok) setGlobalNotice({ tone: 'warn', text: formatError(res.error) });
+                },
+              },
+              {
+                id: 'action-safe-mode',
+                group: '安全流程',
+                title: '进入安全直通模式',
+                hint: '打开二次确认弹窗以停止所有业务观察器与增强',
+                keywords: 'safe mode 安全 直通 应急',
+                run: () => openConfirm({ kind: 'enter_safe_mode' }),
+              },
+            ];
+            return list;
+          })()}
+          onClose={() => setPaletteOpen(false)}
+        />
+      ) : null}
 
       {state.mode === 'normal' && hideModalVisible && currentPreviewRev !== null ? (
         <HidePreviewModal

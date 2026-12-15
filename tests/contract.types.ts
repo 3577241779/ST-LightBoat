@@ -102,3 +102,15 @@ actions.previewCleanup({ kind: 'delete_db', name: 'st_lightboat_fonts' });
 declare const metaRow: import('../src/types/contract').VaultMeta;
 // @ts-expect-error 禁止在公开回收站元数据夹带原文
 const leakedVault: typeof metaRow = { ...metaRow, rawValue: 'raw' };
+
+declare const snapshot: import('../src/types/contract').TelemetryState;
+// @ts-expect-error 流量状态不含原始 URL
+snapshot.traffic[0]!.url;
+// @ts-expect-error 上下文只能读统计
+snapshot.rounds[0]!.prompt;
+// @ts-expect-error 禁止任意 CSS 输入
+actions.setReadingOptions({ maxWidthPx: 'url(...)' });
+// @ts-expect-error 旁路无正文开关
+actions.setTrafficEnabled({ body: true });
+// @ts-expect-error 不允许用任意 CSS 作为系统字体
+const unsafeBinding: import('../src/types/contract').FontBinding = { kind: 'system', stack: 'url(foo)' };

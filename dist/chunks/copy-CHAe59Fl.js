@@ -49,22 +49,45 @@ const a = {
   file_missing: "文件缺失",
   load_failed: "加载失败"
 };
-function p(e) {
+function E(e) {
   return a[e];
 }
 function t(e) {
   return e ? a[e.code] : "";
 }
-function T(e) {
+function h(e) {
   return e ? o[e] : "";
 }
-function h(e) {
+function b(e) {
   return i[e];
 }
-function E(e) {
+function v(e) {
   return s[e];
 }
-function b(e) {
+function w(e) {
+  return e === "verified_glyphs" ? "已测得多组字形差异" : e === "registered_unverified" ? "已注册，宽度证据不足" : e === "fallback_suspected" ? "疑似回退" : "未测";
+}
+const u = {
+  default: "原版默认",
+  novel: "网文沉浸",
+  soft_eye: "护眼柔和",
+  compact_mobile: "紧凑手机"
+};
+function R(e) {
+  return u[e];
+}
+const d = {
+  system: "系统提示",
+  worldInfo: "世界书",
+  character: "角色卡",
+  history: "历史对话",
+  lastInput: "末条输入",
+  residual: "边界残差"
+};
+function k(e) {
+  return d[e];
+}
+function O(e) {
   if (!Number.isFinite(e) || e < 0) return "—";
   if (e < 1024) return `${Math.round(e)} B`;
   const n = e / 1024;
@@ -72,13 +95,13 @@ function b(e) {
   const r = n / 1024;
   return r < 1024 ? `${r.toFixed(2)} MiB` : `${(r / 1024).toFixed(2)} GiB`;
 }
-function w(e) {
+function S(e) {
   return e.status === "paginated" ? `${e.count} 条` : e.status === "unlimited_zero" ? "不按条数分页（值为 0）" : "不可用";
 }
-function v(e) {
+function y(e) {
   return e.status === "single_user_verified" ? "单账户模式（已核验）" : e.status === "multi_user_verified" ? "多账户模式（已核验当前账户）" : e.reason === "unverified_default_fallback" ? "多账户身份加载失败（拒绝采信回退默认账户），本地字体库已安全锁定" : e.reason === "multi_user_load_failed" ? "多账户身份未就绪，本地字体库已安全锁定" : "宿主账户状态不可用，本地字体库已安全锁定";
 }
-function R(e) {
+function N(e) {
   switch (e) {
     case "loaded_from_host":
       return {
@@ -100,10 +123,10 @@ function R(e) {
       };
   }
 }
-function k(e) {
+function x(e) {
   return e.status === "known_writable" ? e.pageOnlyFallback ? "偏好写入宿主设置失败，当前改动仅本页临时生效。" : null : e.status === "unknown_version_readonly" ? `检测到未知配置版本（${e.detectedVersion ?? "未知"}），已切换只读，不会覆盖原配置。` : t(e.error);
 }
-function O(e) {
+function A(e) {
   switch (e.stage) {
     case "submitted":
       return {
@@ -143,29 +166,29 @@ function O(e) {
       };
   }
 }
-const u = {
+const _ = {
   conservative: "保守",
   balanced: "均衡",
   aggressive: "极速"
-}, d = {
+}, c = {
   auto: "跟随酒馆",
   dark: "极夜深色",
   warm: "温润羊皮纸",
   "high-contrast": "高对比"
-}, _ = {
+}, l = {
   history: "自适应补楼",
   truncation: "首屏托管",
   stream: "流式防抢滚",
   cards: "历史卡片",
   effects: "局部特效"
-}, c = {
+}, f = {
   off: "未启用",
   loading: "加载中",
   mounting: "挂载中",
   active: "已挂载",
   draining: "退出中",
   faulted: "异常"
-}, l = {
+}, m = {
   unsupported: "当前宿主或浏览器不支持",
   owner_conflict: "检测到其他扩展或写者冲突，已自动退让",
   ambiguous_root: "检测到重复同 ID 根节点，已禁用依赖全局 ID 的增强",
@@ -176,7 +199,7 @@ const u = {
   cleanup_failed: "卸载清理异常，该模块已熔断",
   dependency: "前置依赖未开启",
   not_authorized: "尚未显式授权"
-}, f = {
+}, g = {
   busy: "已有补楼任务进行中",
   stale: "聊天或视图已变更，已放弃本轮",
   owner_conflict: "检测到其他补楼优化插件，已自动退让",
@@ -185,14 +208,14 @@ const u = {
   user: "检测到用户新滚动意图，已暂停自动补楼",
   host_error: "宿主补楼调用发生异常",
   exhausted: "已加载到最早一条消息"
-}, m = {
+}, p = {
   owner_conflict: "检测到其他限楼插件或外部归属冲突，已退让",
   invalid_count: "请输入 5–1000 且步长为 5 的有效整数",
   unsupported: "当前页面未找到可校验的首屏条数控件",
   external: "检测到宿主或外部修改了首屏条数，已放权不拉锯",
   host_error: "写入宿主首屏设置时发生异常",
   stale: "账户或会话已切换，原托管记录失效"
-}, g = {
+}, T = {
   unsupported: "当前环境或对象不满足安全准入条件",
   owner_conflict: "检测到其他写者或插件接管，已退让",
   stale: "代次或目标已过期",
@@ -203,48 +226,51 @@ const u = {
   background: "页面切入后台或失焦，已安全退让",
   media_failed: "静态媒体校验未通过，保持原图不释放"
 };
-function S(e) {
-  return u[e];
-}
-function x(e) {
-  return d[e];
-}
-function N(e) {
+function M(e) {
   return _[e];
 }
-function A(e) {
+function X(e) {
   return c[e];
 }
-function M(e) {
+function P(e) {
   return l[e];
 }
-function X(e) {
+function B(e) {
   return f[e];
 }
-function y(e) {
+function $(e) {
   return m[e];
 }
-function $(e) {
+function C(e) {
   return g[e];
 }
+function I(e) {
+  return p[e];
+}
+function D(e) {
+  return T[e];
+}
 export {
-  R as a,
-  S as b,
-  N as c,
-  A as d,
-  M as e,
+  N as a,
+  M as b,
+  P as c,
+  B as d,
+  $ as e,
   t as f,
-  $ as g,
-  X as h,
-  w as i,
-  y as j,
-  x as k,
-  O as l,
-  p as m,
-  T as n,
-  E as o,
-  b as p,
-  v as q,
-  h as r,
-  k as s
+  D as g,
+  C as h,
+  S as i,
+  I as j,
+  X as k,
+  A as l,
+  E as m,
+  h as n,
+  v as o,
+  w as p,
+  O as q,
+  R as r,
+  y as s,
+  b as t,
+  k as u,
+  x as v
 };

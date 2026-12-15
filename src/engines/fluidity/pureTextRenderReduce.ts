@@ -104,10 +104,7 @@ const unsafe =
   'iframe,object,embed,textarea,select,video,audio,canvas,svg,table,form,[contenteditable]:not([contenteditable=false])';
 const interactive = 'button,details,summary,a,[tabindex],[role],img,picture,pre,code';
 export type Reason =
-  | 'interactiveOrMedia'
-  | 'editingOrFocusedOrSelected'
-  | 'foreignContainment'
-  | 'unsupportedOrUnknown';
+  'interactiveOrMedia' | 'editingOrFocusedOrSelected' | 'foreignContainment' | 'unsupportedOrUnknown';
 export type Inspection = { reason: Reason } | { body: HTMLElement; paragraphs: HTMLElement[] };
 export function inspectShell(
   row: HTMLElement,
@@ -125,6 +122,9 @@ export function inspectShell(
     row.querySelector('.edit_textarea, [contenteditable=true]')
   )
     return { reason: 'editingOrFocusedOrSelected' };
+  const cardMarkers =
+    '[class*="th-render" i],[data-th-render],[data-helper],[data-widget],[data-mvu],[data-tavern-helper]';
+  if (row.matches(cardMarkers) || row.querySelector(cardMarkers)) return mixed;
   if (foreign) return { reason: 'foreignContainment' };
   const bodies = row.querySelectorAll<HTMLElement>('.mes_text');
   const body = bodies[0];
@@ -176,6 +176,7 @@ export function inspectShell(
     if (node.localName.includes('-') || node.shadowRoot || node.matches('[data-helper],[data-widget]'))
       return unknown;
     if (body.contains(node)) {
+      if (node.matches('p > span[data-lb-typo-layer]') && owned?.(node)) continue;
       if (
         node !== body &&
         (!node.matches('p,br,em,strong,b,i,s,del') || (node.attributes.length > 0 && !owned?.(node)))
@@ -230,7 +231,11 @@ export function inspectShell(
   const blocks = Array.from(body.children);
   const pure =
     blocks.length > 0 &&
-    blocks.every((n) => n.matches('p') && !n.childElementCount) &&
+    blocks.every(
+      (n) =>
+        n.matches('p') &&
+        Array.from(n.children).every((child) => child.matches('span[data-lb-typo-layer]') && owned?.(child)),
+    ) &&
     !Array.from(body.childNodes).some((n) => n.nodeType === 3 && n.textContent?.trim());
   return { body, paragraphs: pure ? Array.from(body.querySelectorAll<HTMLElement>(':scope > p')) : [] };
 }

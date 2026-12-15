@@ -133,7 +133,7 @@ export type LightBoatErrorCode =
   | 'unknown_error';
 
 export type LightBoatErrorScope =
-  'runtime' | 'account' | 'config' | 'fluidity' | 'context' | 'typography' | 'cleaner';
+  'runtime' | 'account' | 'config' | 'fluidity' | 'context' | 'typography' | 'cleaner' | 'telemetry';
 
 /** 严禁在 message 或任何字段中携带聊天全文、Storage 键值原文或字体二进制（K7） */
 export interface LightBoatError {
@@ -537,7 +537,41 @@ export interface LocalFontSummary {
   readonly createdAtMs: number;
 }
 
+export type GlyphEvidence = 'verified_glyphs' | 'registered_unverified' | 'fallback_suspected';
+export type FontBinding =
+  | { readonly kind: 'system'; readonly stack: 'sans' | 'serif' | 'mono' }
+  | { readonly kind: 'local'; readonly id: FontId };
+export type LayerSlot = 'global' | 'body' | 'dialogue' | 'cjk' | 'latin' | 'digits' | 'custom';
+type FontLayer = { readonly enabled: boolean; readonly font: FontBinding };
+export interface TypographyLayers {
+  readonly global: FontLayer;
+  /** null follows selectedFontId, including the existing host fallback. */
+  readonly body: { readonly enabled: boolean; readonly font: FontBinding | null };
+  readonly dialogue: FontLayer & { readonly bold: boolean };
+  readonly unicode: {
+    readonly enabled: boolean;
+    readonly cjk: FontBinding;
+    readonly latin: FontBinding;
+    readonly digits: FontBinding;
+  };
+  readonly custom: FontLayer & { readonly open: string; readonly close: string };
+}
+export type ReadingPreset = 'default' | 'novel' | 'soft_eye' | 'compact_mobile';
+export interface ReadingOptions {
+  readonly preset: ReadingPreset;
+  readonly gapEm: number | null;
+  readonly indent: boolean;
+  readonly maxWidthPx: number | null;
+  readonly compactAvatar: boolean;
+  readonly hideTimestamp: boolean;
+  readonly softBorder: boolean;
+}
+export type ReadingPatch = Partial<Omit<ReadingOptions, 'preset'>>;
 export interface TypographyState {
+  readonly layers: TypographyLayers;
+  readonly reading: ReadingOptions;
+  readonly glyphEvidence: GlyphEvidence | null;
+  readonly layerEvidence: Readonly<Partial<Record<LayerSlot, GlyphEvidence>>>;
   readonly userEnabled: boolean;
   readonly account: AccountIdentity;
   /** 请求目标字体 vs 当前真实生效字体（B 失败时保留 A，K6） */
@@ -630,6 +664,7 @@ export interface BusinessState {
   readonly fluidity: FluidityState;
   readonly context: ContextState;
   readonly typography: TypographyState;
+  readonly telemetry: TelemetryState;
   readonly cleaner: StorageCheckupState & CleanupState;
 }
 
@@ -648,7 +683,8 @@ export interface SafeModeRecoveryActions {
  * - Tab 4 原扫描仍只读，受控操作统一经 CleanupActions 预览与一次消费。
  * - Tab 2 不接受裸起止索引、命令字符串或布尔确认，仅接受不透明 confirmationToken。
  */
-export interface LightBoatBusinessActions extends PerfActions, ArchiveActions, CleanupActions {
+export interface LightBoatBusinessActions
+  extends PerfActions, ArchiveActions, CleanupActions, TelemetryActions {
   readonly kind: 'business';
 
   // --- 全局与安全直通 ---
@@ -705,6 +741,9 @@ export interface LightBoatBusinessActions extends PerfActions, ArchiveActions, C
   >;
 
   // --- Tab 3：安心字体 ---
+  setTypographyLayers(layers: TypographyLayers): Promise<ActionResult>;
+  setReadingPreset(preset: ReadingPreset): ActionResult;
+  setReadingOptions(patch: ReadingPatch): ActionResult;
   setTypographyEnabled(enabled: boolean): Promise<ActionResult>;
   selectBodyFont(fontId: FontId | null): Promise<ActionResult>;
   setFontSizePx(rawPx: number | null): Promise<ActionResult>;
@@ -921,4 +960,56 @@ export interface CleanupActions {
     token: CleanupToken,
     conflict?: 'overwrite' | 'skip',
   ): Promise<ActionResult<CleanupReceipt & { readonly export?: PortableBackup }>>;
+}
+
+/** 诊断数据只在本页内存中存在。字符统一按 JS UTF-16 单元，Token 仅为本地估算。 */
+export type PromptBucket = 'system' | 'worldInfo' | 'character' | 'history' | 'lastInput' | 'residual';
+export interface PromptMeasure {
+  readonly chars: number;
+  readonly estimatedTokens: number;
+}
+export type PromptBuckets = Readonly<Record<PromptBucket, PromptMeasure>>;
+export interface GenerationSample {
+  readonly id: number;
+  readonly startedAtMs: number;
+  readonly ttftMs: number | null;
+  readonly durationMs: number;
+  readonly status: 'ended' | 'stopped' | 'interrupted';
+  readonly chars: number | null;
+  readonly charsPerSecond: number | null;
+  readonly estimatedTokensPerSecond: number | null;
+  readonly source: 'text' | 'chat' | 'unknown';
+  readonly partial: boolean;
+  readonly total: PromptMeasure | null;
+  readonly buckets: PromptBuckets | null;
+  readonly diff: PromptBuckets | null;
+  readonly usage: null;
+}
+export interface TrafficSample {
+  readonly id: number;
+  readonly method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE' | 'OPTIONS' | 'HEAD' | 'OTHER';
+  readonly pathname: string;
+  readonly status: number | null;
+  readonly ok: boolean;
+  readonly durationMs: number;
+  readonly reqBytesApprox: number | null;
+  readonly resBytesApprox: number | null;
+  readonly isStream: boolean;
+  readonly startedAtMs: number;
+}
+export interface TelemetryState {
+  readonly enabled: boolean;
+  readonly active: {
+    readonly id: number;
+    readonly startedAtMs: number;
+    readonly ttftMs: number | null;
+  } | null;
+  readonly rounds: readonly GenerationSample[];
+  readonly trafficEnabled: boolean;
+  readonly traffic: readonly TrafficSample[];
+}
+export interface TelemetryActions {
+  setTelemetryEnabled(enabled: boolean): ActionResult;
+  setTrafficEnabled(enabled: boolean): ActionResult;
+  clearTelemetry(): void;
 }

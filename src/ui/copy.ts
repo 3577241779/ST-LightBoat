@@ -1,12 +1,15 @@
 import type {
   AccountIdentity,
   FontRegistrationStatus,
+  GlyphEvidence,
   HideSubmissionOutcome,
   HostPreferenceState,
   HostTruncationInfo,
   LightBoatError,
   LightBoatErrorCode,
   PersistenceStatus,
+  PromptBucket,
+  ReadingPreset,
   SingleHideBlockedReason,
   StorageSuspectedCategory,
 } from '../types/contract';
@@ -92,6 +95,37 @@ export function formatStorageCategory(cat: StorageSuspectedCategory): string {
 
 export function formatFontStatus(status: FontRegistrationStatus): string {
   return FONT_STATUS_TEXT[status];
+}
+
+export function formatGlyphEvidence(evidence: GlyphEvidence | null | undefined): string {
+  if (evidence === 'verified_glyphs') return '已测得多组字形差异';
+  if (evidence === 'registered_unverified') return '已注册，宽度证据不足';
+  if (evidence === 'fallback_suspected') return '疑似回退';
+  return '未测';
+}
+
+const READING_PRESET_TEXT: Record<ReadingPreset, string> = {
+  default: '原版默认',
+  novel: '网文沉浸',
+  soft_eye: '护眼柔和',
+  compact_mobile: '紧凑手机',
+};
+
+export function formatReadingPreset(preset: ReadingPreset): string {
+  return READING_PRESET_TEXT[preset];
+}
+
+const PROMPT_BUCKET_TEXT: Record<PromptBucket, string> = {
+  system: '系统提示',
+  worldInfo: '世界书',
+  character: '角色卡',
+  history: '历史对话',
+  lastInput: '末条输入',
+  residual: '边界残差',
+};
+
+export function formatPromptBucket(bucket: PromptBucket): string {
+  return PROMPT_BUCKET_TEXT[bucket];
 }
 
 export function formatBytes(bytes: number): string {

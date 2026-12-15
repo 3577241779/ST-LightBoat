@@ -1097,4 +1097,120 @@ describe('设置卡直通、魔棒单项降级与启动前冻结中止', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('11.15 v0.4.0 UI 回归：Tab 3 五层排版/阅读预设 + Tab 5 遥测与按需流量开关 + 面板内 Ctrl+K 命令面板', async () => {
+    const f = fixture();
+    const bus = new Map<string, Set<(...xs: unknown[]) => void>>();
+    const evtNames = [
+      'GENERATION_STARTED',
+      'STREAM_TOKEN_RECEIVED',
+      'GENERATION_ENDED',
+      'GENERATION_STOPPED',
+      'CHAT_COMPLETION_PROMPT_READY',
+      'GENERATE_BEFORE_COMBINE_PROMPTS',
+      'GENERATE_AFTER_COMBINE_PROMPTS',
+    ];
+    f.ctx.eventTypes = Object.fromEntries(evtNames.map((k) => [k, k]));
+    f.ctx.eventSource = {
+      on(k, cb) {
+        if (!bus.has(k)) bus.set(k, new Set());
+        bus.get(k)!.add(cb);
+      },
+      removeListener(k, cb) {
+        bus.get(k)?.delete(cb);
+      },
+    };
+    const emit = (k: string, ...args: unknown[]) => {
+      for (const cb of [...(bus.get(k) ?? [])]) cb(...args);
+    };
+    const c = f.create({ document });
+    const origFetch = window.fetch;
+
+    const panel = createShadowPanelHost(c, window, document);
+    panel.open();
+    await flush(25);
+    const shadow = document.getElementById('st-lightboat-modal-host')!.shadowRoot!;
+
+    // 1. Tab 3：开启安心字体总开关 -> 切换 L3 对话引号层 -> 应用「网文沉浸」预设
+    shadow.getElementById('lb-tab-typography')!.click();
+    await flush(25);
+
+    const typoPanel = shadow.getElementById('lb-panel-typography')!;
+    expect(typoPanel.textContent).toContain('字形证据：未测');
+    typoPanel.querySelector<HTMLButtonElement>('button[role="switch"][aria-label="启用安心字体"]')!.click();
+    await flush(25);
+    expect(state(c).typography.userEnabled).toBe(true);
+
+    const dialogueCb = Array.from(typoPanel.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')).find((el) =>
+      el.parentElement?.textContent?.includes('L3 对话引号'),
+    )!;
+    dialogueCb.click();
+    await flush(25);
+    expect(state(c).typography.layers.dialogue.enabled).toBe(true);
+
+    const novelBtn = Array.from(typoPanel.querySelectorAll<HTMLButtonElement>('button')).find(
+      (b) => b.textContent?.trim() === '网文沉浸',
+    )!;
+    novelBtn.click();
+    await flush(20);
+    expect(state(c).typography.reading.preset).toBe('novel');
+    expect(state(c).typography.reading.gapEm).toBe(1.2);
+    expect(state(c).typography.reading.indent).toBe(true);
+
+    // 2. 聚焦输入框时按 Ctrl+K 不得误开命令面板
+    const fontSizeInput = shadow.getElementById('lb-font-size') as HTMLInputElement;
+    fontSizeInput.focus();
+    fontSizeInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true, composed: true }));
+    await flush(15);
+    expect(shadow.getElementById('lb-palette-input')).toBeNull();
+
+    // 3. Tab 5：默认双开关均为关且 window.fetch 未被修改；开启后观测到完整轮次并支持清空，关闭流量后原引用完整归还
+    shadow.getElementById('lb-tab-telemetry')!.click();
+    await flush(25);
+    const telePanel = shadow.getElementById('lb-panel-telemetry')!;
+    const teleSwitch = telePanel.querySelector<HTMLButtonElement>('button[role="switch"][aria-label="启用生成与 Prompt 遥测"]')!;
+    const trafficSwitch = telePanel.querySelector<HTMLButtonElement>('button[role="switch"][aria-label="启用流量元数据透视"]')!;
+    expect(teleSwitch.getAttribute('aria-checked')).toBe('false');
+    expect(trafficSwitch.getAttribute('aria-checked')).toBe('false');
+    expect(window.fetch).toBe(origFetch);
+
+    teleSwitch.click();
+    await flush(20);
+    expect(state(c).telemetry.enabled).toBe(true);
+    expect(teleSwitch.getAttribute('aria-checked')).toBe('true');
+
+    emit('GENERATION_STARTED', 'normal', {}, false);
+    emit('STREAM_TOKEN_RECEIVED', '测试输出文本');
+    emit('GENERATION_ENDED', 1);
+    await flush(25);
+    expect(state(c).telemetry.rounds.length).toBe(1);
+    expect(telePanel.textContent).toContain('已记录 1 / 20 轮');
+
+    trafficSwitch.click();
+    await flush(20);
+    expect(state(c).telemetry.trafficEnabled).toBe(true);
+
+    trafficSwitch.click();
+    await flush(20);
+    expect(state(c).telemetry.trafficEnabled).toBe(false);
+    expect(window.fetch).toBe(origFetch);
+
+    // 4. 面板非输入态按 Ctrl+K 呼出快捷命令面板，筛选并回车切换至藏楼整理页
+    const closeBtn = shadow.querySelector<HTMLButtonElement>('button[aria-label="关闭轻舟面板"]')!;
+    closeBtn.focus();
+    closeBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true, composed: true }));
+    await flush(20);
+    const paletteInput = shadow.getElementById('lb-palette-input') as HTMLInputElement;
+    expect(paletteInput).not.toBeNull();
+    paletteInput.value = '藏楼';
+    paletteInput.dispatchEvent(new Event('input', { bubbles: true }));
+    await flush(15);
+    paletteInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, composed: true }));
+    await flush(20);
+    expect(shadow.getElementById('lb-palette-input')).toBeNull();
+    expect(shadow.getElementById('lb-tab-context')?.getAttribute('aria-selected')).toBe('true');
+
+    panel.destroy();
+    c.destroy();
+  });
 });

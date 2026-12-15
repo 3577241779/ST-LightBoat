@@ -183,7 +183,7 @@ export const LIGHTBOAT_SHADOW_CSS = `
 .lb-tabs {
   flex-shrink: 0;
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   border-bottom: 1px solid var(--lb-border);
   background: var(--lb-surface);
 }

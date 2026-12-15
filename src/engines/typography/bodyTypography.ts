@@ -1,3 +1,18 @@
+import {
+  defaultLayers,
+  parseLayers,
+  readingPreset,
+  readingPatch,
+  localLayers,
+  glyphEvidence,
+} from './safeLayers';
+import type {
+  TypographyLayers,
+  ReadingPreset,
+  ReadingPatch,
+  GlyphEvidence,
+  LayerSlot,
+} from '../../types/contract';
 import { LIGHTBOAT_LIMITS as L } from '../../types/contract';
 import type {
   TypographyState,
@@ -18,14 +33,14 @@ export interface FaceHandle {
   add(): void;
   remove(): void;
 }
-export type Decode = (family: string, blob: Blob) => Promise<FaceHandle>;
+export type Decode = (family: string, blob: Blob, unicodeRange?: string) => Promise<FaceHandle>;
 export function browserDecoder(doc: Document): Decode {
-  return async (family, blob) => {
+  return async (family, blob, unicodeRange) => {
     const bytes =
       typeof blob.arrayBuffer === 'function'
         ? await blob.arrayBuffer()
         : await new Response(blob).arrayBuffer();
-    const face = await new FontFace(family, bytes).load();
+    const face = await new FontFace(family, bytes, unicodeRange ? { unicodeRange } : {}).load();
     return { add: () => doc.fonts.add(face), remove: () => doc.fonts.delete(face) };
   };
 }
@@ -43,11 +58,16 @@ export class Typography {
     open: OpenFonts,
     prefs: LightBoatPreferences,
     private update: (layout: boolean) => void,
+    private doc: Document,
   ) {
     const a = account();
     this.store = new FontStore(open, () => accountKey(account()));
     this.state = {
       account: a,
+      layers: defaultLayers(),
+      reading: readingPreset('default')!,
+      glyphEvidence: null,
+      layerEvidence: {},
       userEnabled: prefs.typographyEnabled,
       requestedFontId: null,
       appliedFontId: null,
@@ -107,12 +127,102 @@ export class Typography {
         this.patch({ registrationError: error('typography', txError(e)) });
     }
   }
+  private layerSeq = 0;
+  private extras = new Map<string, { face: FaceHandle; evidence: GlyphEvidence }>();
+  private retire(keep: ReadonlySet<string> = new Set()) {
+    for (const [name, { face }] of this.extras)
+      if (!keep.has(name)) {
+        this.extras.delete(name);
+        attempt(() => face.remove(), undefined);
+      }
+  }
+  async configure(input: TypographyLayers): Promise<ActionResult> {
+    if (!this.state.userEnabled) return fail('typography', 'access_denied');
+    const layers = parseLayers(input);
+    if (!layers) return fail('typography', 'invalid_input');
+    const requests = localLayers(layers);
+    const k = this.key();
+    if (requests.length && !k) return fail('typography', 'access_denied');
+    if (
+      localLayers(layers, true).some(
+        ({ id }) => this.removing === id || !this.state.fonts.some((f) => f.id === id),
+      )
+    )
+      return fail('typography', 'file_missing');
+    const gen = ++this.layerSeq;
+    const valid = () =>
+      !this.dead && this.state.userEnabled && gen === this.layerSeq && (!requests.length || this.key() === k);
+    const staged = new Map<string, FaceHandle>();
+    const next = new Map<string, { face: FaceHandle; evidence: GlyphEvidence }>();
+    const added: FaceHandle[] = [];
+    const layerEvidence: Partial<Record<LayerSlot, GlyphEvidence>> = {};
+    let code: LightBoatErrorCode = 'file_missing';
+    try {
+      for (const item of requests) {
+        if (!k) throw Error();
+        const installed = this.extras.get(item.family);
+        if (installed) {
+          next.set(item.family, installed);
+          continue;
+        }
+        if (staged.has(item.family)) continue;
+        code = 'file_missing';
+        const db = await this.store.connection(k);
+        if (!valid()) throw Error();
+        const f = await db.get(k, item.id);
+        if (
+          !valid() ||
+          !f ||
+          f.account !== k ||
+          f.id !== item.id ||
+          !f.blob.size ||
+          f.blob.size > L.fontFileMaxBytes
+        )
+          throw Error();
+        code = 'decode_failed';
+        const face = await this.decode(item.family, f.blob, item.range);
+        if (!valid()) throw Error();
+        staged.set(item.family, face);
+      }
+      for (const [family, face] of staged) {
+        added.push(face);
+        face.add();
+        if (!valid()) throw Error();
+        next.set(family, { face, evidence: glyphEvidence(this.doc, family) });
+      }
+      if (!valid()) throw Error();
+    } catch {
+      for (const f of added) attempt(() => f.remove(), undefined);
+      return fail('typography', valid() ? code : 'stale_expired');
+    }
+    this.retire(new Set(next.keys()));
+    this.extras = next;
+    for (const item of requests) layerEvidence[item.slot] = next.get(item.family)!.evidence;
+    this.patch({ layers, layerEvidence }, true);
+    return done;
+  }
+  preset(preset: ReadingPreset): ActionResult {
+    if (!this.state.userEnabled) return fail('typography', 'access_denied');
+    const reading = readingPreset(preset);
+    if (!reading) return fail('typography', 'invalid_input');
+    this.patch({ reading }, true);
+    return done;
+  }
+  tune(patch: ReadingPatch): ActionResult {
+    if (!this.state.userEnabled) return fail('typography', 'access_denied');
+    const reading = attempt(() => readingPatch(this.state.reading, patch), null);
+    if (!reading) return fail('typography', 'invalid_input');
+    this.patch({ reading }, true);
+    return done;
+  }
   private drop() {
     if (this.face) attempt(() => this.face?.remove(), undefined);
     this.face = null;
   }
   apply(p: LightBoatPreferences) {
     if (!p.typographyEnabled) {
+      this.layerSeq++;
+      this.retire();
       this.seq++;
       this.drop();
     }
@@ -124,6 +234,10 @@ export class Typography {
         ...(!p.typographyEnabled
           ? {
               appliedFontId: null,
+              layers: defaultLayers(),
+              reading: readingPreset('default')!,
+              glyphEvidence: null,
+              layerEvidence: {},
               requestedFontId: null,
               registrationStatus: 'unselected' as const,
               registrationError: null,
@@ -141,6 +255,7 @@ export class Typography {
       this.patch(
         {
           appliedFontId: null,
+          glyphEvidence: null,
           requestedFontId: null,
           registrationStatus: 'unselected',
           registrationError: null,
@@ -165,9 +280,22 @@ export class Typography {
       const face = await this.decode(summary(f).internalFamily, f.blob);
       if (!valid()) return fail('typography', 'stale_expired');
       face.add();
+      const evidence = glyphEvidence(this.doc, summary(f).internalFamily);
+      if (!valid()) {
+        face.remove();
+        return fail('typography', 'stale_expired');
+      }
       this.drop();
       this.face = face;
-      this.patch({ appliedFontId: id, registrationStatus: 'registered', registrationError: null }, true);
+      this.patch(
+        {
+          appliedFontId: id,
+          glyphEvidence: evidence,
+          registrationStatus: 'registered',
+          registrationError: null,
+        },
+        true,
+      );
       return done;
     } catch {
       if (!valid()) return fail('typography', 'stale_expired');
@@ -237,6 +365,7 @@ export class Typography {
       return { ok: false, error: err };
     }
     this.removing = id;
+    this.layerSeq++;
     if (this.state.requestedFontId === id) this.seq++;
     this.patch({ txStatus: { status: 'deleting', fontId: id } });
     try {
@@ -245,6 +374,8 @@ export class Typography {
       await db.remove(k, id);
       if (!this.key()) return fail('typography', 'stale_expired');
       this.listing++;
+      const bound = localLayers(this.state.layers, true).some((item) => item.id === id);
+      if (bound) this.retire();
       const active = this.state.appliedFontId === id;
       if (active) {
         this.seq++;
@@ -253,6 +384,8 @@ export class Typography {
       const next = active ? null : this.state.appliedFontId;
       this.patch(
         {
+          ...(bound ? { layers: defaultLayers(), layerEvidence: {} } : {}),
+          ...(active ? { glyphEvidence: null } : {}),
           fonts: this.state.fonts.filter((f) => f.id !== id),
           txStatus: { status: 'succeeded', action: 'delete', fontId: id },
           ...(active || this.state.requestedFontId === id
@@ -264,7 +397,7 @@ export class Typography {
               }
             : {}),
         },
-        active,
+        active || bound,
       );
       return done;
     } catch (e) {
@@ -285,6 +418,8 @@ export class Typography {
   }
   destroy() {
     this.dead = true;
+    this.layerSeq++;
+    this.retire();
     this.seq++;
     this.drop();
     this.store.destroy();

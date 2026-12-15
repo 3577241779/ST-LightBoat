@@ -685,8 +685,12 @@ function auditFile(filePath: string, code: string): string[] {
 
   const source = code.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
 
+  // Only the two guarded, typed assignments are eligible. policy.ts checks receiver, owner and domination.
+  const screened = filePath.endsWith('/src/engines/telemetry/fetchPipeline.ts')
+    ? source.replace(/window\.fetch\s*=\s*pipe\.(?:base|wrapper)\s*;/g, '')
+    : source;
   for (const rule of universalForbidden) {
-    const m = source.match(rule);
+    const m = screened.match(rule);
     if (m) failures.push(`universal ${rule}: ${m[0]}`);
   }
 
@@ -1234,6 +1238,67 @@ const cases: readonly [string, string, string][] = [
   ],
   ['DATA/WRITES:storage', wrongPath, "const v=localStorage.getItem('field');"],
   ['MUTATION:network', wrongPath, 'const call = fetch.bind(window);'],
+  [
+    'MUTATION:network',
+    'engines/telemetry/fetchPipeline.ts',
+    'interface Pipeline{base:()=>void;wrapper:()=>void;clients:Set<unknown>} function release(pipe:Pipeline){if(pipe.clients.size)return; window.fetch=pipe.base}',
+  ],
+  [
+    'TELEMETRY:metadata',
+    'engines/telemetry/fetchPipeline.ts',
+    'function read(r:Response,k:string){return r[k as keyof Response]}',
+  ],
+  [
+    'TELEMETRY:metadata',
+    'engines/telemetry/fetchPipeline.ts',
+    "function read(r:Response){const hidden='coo'+'kie';return hidden}",
+  ],
+  [
+    'TELEMETRY:execute',
+    'engines/telemetry/promptTelemetry.ts',
+    'function pretend(){const id=setTimeout(write,800);clearTimeout(id)}',
+  ],
+  [
+    'BOUNDARY:host',
+    'engines/typography/safeLayers.ts',
+    'function glyphEvidence(host:HostContext){return host.getContext()}',
+  ],
+  ['MUTATION:network', 'ui/fake.ts', "const send = window['fetch']"],
+  ['MUTATION:network', 'engines/telemetry/fetchPipeline.ts', 'const send=window.fetch'],
+  [
+    'MUTATION:network',
+    'engines/telemetry/fetchPipeline.ts',
+    'function installTraffic(window: Window){const current=window.fetch}',
+  ],
+  ['MUTATION:network', 'engines/telemetry/fetchPipeline.ts', 'function release(){window.fetch=pipe.base}'],
+  ['MUTATION:network', 'engines/telemetry/fetchPipeline.ts', 'function installTraffic(){window.fetch=other}'],
+  [
+    'BOUNDARY:dynamic-key',
+    'engines/telemetry/fetchPipeline.ts',
+    "function installTraffic(){Object.defineProperty(window,Symbol.for('wrong'),{value:pipe})}",
+  ],
+  [
+    'TELEMETRY:metadata',
+    'engines/telemetry/fetchPipeline.ts',
+    "function sample(r: Response){r.headers.get('Authorization')}",
+  ],
+  [
+    'TELEMETRY:metadata',
+    'engines/telemetry/fetchPipeline.ts',
+    'function sample(r: Response){return r.clone().text()}',
+  ],
+  [
+    'TELEMETRY:metadata',
+    'engines/telemetry/fetchPipeline.ts',
+    "function sample(r: Request){return r.headers.get('content-type')}",
+  ],
+  [
+    'TELEMETRY:execute',
+    'engines/telemetry/promptTelemetry.ts',
+    "function sample(host:HostContext){host.Generate('normal',{},true)}",
+  ],
+  ['TELEMETRY:execute', 'ui/fake.ts', 'host.substituteParams(text)'],
+  ['LIFETIME:style', 'engines/typography/safeLayers.ts', "function rogue(){document.createElement('style')}"],
   [
     'OBSERVE:options',
     'ui/viewport.ts',

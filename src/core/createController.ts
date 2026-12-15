@@ -1,3 +1,4 @@
+import { PromptTelemetry } from '../engines/telemetry/promptTelemetry';
 import { performanceService } from './performance';
 import { DomObserverHub } from '../kernel/domObserverHub';
 import { ScrollViewportArbiter } from '../kernel/scrollViewportArbiter';
@@ -198,6 +199,7 @@ export function createController(options: ControllerOptions = {}): LightBoatCont
     () => (check() ? accountKey(account) : null),
     publish,
   );
+  const telemetry = new PromptTelemetry(host, publish, check);
   const typography = new Typography(
     () => host.account(),
     options.decodeFont ?? browserDecoder(host.doc),
@@ -208,11 +210,12 @@ export function createController(options: ControllerOptions = {}): LightBoatCont
       if (layout) dom.typographyChanged();
       publish();
     },
+    host.doc,
   );
   const dom = new ChatDom(
     host,
     scheduler,
-    () => ({ prefs: prefs(), applied: typography.state.appliedFontId }),
+    () => ({ prefs: prefs(), typography: typography.state }),
     (s) => {
       if (!live()) return;
       fluid = s.fluid;
@@ -295,6 +298,7 @@ export function createController(options: ControllerOptions = {}): LightBoatCont
         submission: advisor.submission,
         navigator: nav.state,
       },
+      telemetry: telemetry.state,
       typography: { ...typography.state, appliedParagraphCount: applied, skippedMessageCount: skipped },
       cleaner: { ...inspector.state, ...cleaner.state },
     });
@@ -354,6 +358,15 @@ export function createController(options: ControllerOptions = {}): LightBoatCont
   const business: LightBoatBusinessActions = {
     kind: 'business',
     ...performance.actions,
+    setTelemetryEnabled(enabled) {
+      return check() ? telemetry.enable(enabled) : stale();
+    },
+    setTrafficEnabled(enabled) {
+      return check() ? telemetry.traffic(enabled) : stale();
+    },
+    clearTelemetry() {
+      if (check()) telemetry.clear();
+    },
     async setPersistedSafeMode(enabled) {
       if (!check()) return stale();
       if (enabled !== true) return fail('config', 'invalid_input');
@@ -506,6 +519,9 @@ export function createController(options: ControllerOptions = {}): LightBoatCont
           nav.state.items.some((item) => item.originalIndex === input.originalIndex),
       );
     },
+    setTypographyLayers: (layers) => (check() ? typography.configure(layers) : Promise.resolve(stale())),
+    setReadingPreset: (preset) => (check() ? typography.preset(preset) : stale()),
+    setReadingOptions: (patch) => (check() ? typography.tune(patch) : stale()),
     async setTypographyEnabled(enabled) {
       if (!check()) return stale();
       if (typeof enabled !== 'boolean') return fail('typography', 'invalid_input');
@@ -560,6 +576,7 @@ export function createController(options: ControllerOptions = {}): LightBoatCont
   };
   actions = Object.freeze(business);
   cleanup.push(
+    () => telemetry.destroy(),
     () => scheduler.destroy(),
     () => hub.destroy(),
     () => arbiter.destroy(),
@@ -584,6 +601,7 @@ export function createController(options: ControllerOptions = {}): LightBoatCont
   cleanup.push(
     host.observe((event, key, args) => {
       if (!check()) return;
+      if (event === 'session' || event === 'account') telemetry.session();
       advisor.archive.event(event, key, args);
       if (event === 'session' || event === 'loaded' || event === 'account') performance.onSession();
       else if (event !== 'layout') performance.refreshRendering();

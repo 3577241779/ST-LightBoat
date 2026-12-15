@@ -114,6 +114,8 @@ const restricted = new Set([
   'power_user',
   'extension_settings',
 ]);
+const pipeline = 'engines/telemetry/fetchPipeline.ts';
+const layers = 'engines/typography/safeLayers.ts';
 const denied =
   /(?:^|\/)(?:presetBridge|regexBridge|worldInfoBridge|cssBridge|panelSurgery|fetchPipeline)(?:$|[./?])/i;
 const shell = new Set([
@@ -353,9 +355,133 @@ function audit(sf: ts.SourceFile, file: string, checker: ts.TypeChecker) {
       normalized(n) === 'ctx.executeSlashCommandsWithOptions';
     if (!evidence && !dispatch) fail('DATA/WRITES:dispatch', n);
   }
+  function realWindow(receiver?: ts.Expression) {
+    return (
+      !!receiver &&
+      ts.isIdentifier(receiver) &&
+      receiver.text === 'window' &&
+      declared(receiver)?.getSourceFile().isDeclarationFile === true
+    );
+  }
+  function networkAccess(n: ts.Node, receiver?: ts.Expression) {
+    if (
+      file !== pipeline ||
+      !realWindow(receiver) ||
+      !ts.isPropertyAccessExpression(n) ||
+      normalized(n) !== 'window.fetch'
+    )
+      return false;
+    const fn = callable(n);
+    if (!fn || !ts.isFunctionDeclaration(fn) || !ts.isSourceFile(fn.parent)) return false;
+    const install = nameOf(fn) === 'installTraffic',
+      release = nameOf(fn) === 'release';
+    if (!install && !release) return false;
+    const p = n.parent;
+    if (
+      install &&
+      ts.isVariableDeclaration(p) &&
+      normalized(p) === 'current=window.fetch' &&
+      guardsBefore(n).includes('window.top!==window')
+    )
+      return true;
+    if (
+      !ts.isBinaryExpression(p) ||
+      p.left !== n ||
+      !ts.isPropertyAccessExpression(p.right) ||
+      type(p.right.expression) !== 'Pipeline'
+    )
+      return false;
+    if (p.operatorToken.kind === ts.SyntaxKind.ExclamationEqualsEqualsToken)
+      return normalized(p.right) === 'pipe.wrapper' || (install && normalized(p.right) === 'pipe.base');
+    if (p.operatorToken.kind !== ts.SyntaxKind.EqualsToken) return false;
+    const guards = guardsBefore(n);
+    return install
+      ? normalized(p.right) === 'pipe.wrapper' &&
+          guards.includes('window.fetch!==pipe.base') &&
+          guards.includes('window.top!==window')
+      : normalized(p.right) === 'pipe.base' &&
+          guards.includes('window.fetch!==pipe.wrapper') &&
+          guards.includes('pipe.clients.size');
+  }
+  function realmSlot(n: ts.CallExpression, a: ts.Expression, b: ts.Expression) {
+    if (
+      file !== pipeline ||
+      !realWindow(a) ||
+      !ts.isIdentifier(b) ||
+      b.text !== 'slot' ||
+      normalized(constant(b)) !== "Symbol.for('st-lightboat.fetchPipeline.v1')"
+    )
+      return false;
+    const owner = nameOf(callable(n)),
+      call = normalized(n);
+    if (owner === 'registry') return call === 'Object.getOwnPropertyDescriptor(window,slot)';
+    if (!['installTraffic', 'release'].includes(owner)) return false;
+    if (call === 'Reflect.deleteProperty(window,slot)') {
+      const parent = ancestor(n, ts.isIfStatement);
+      return (
+        !!parent &&
+        normalized(parent.expression) ===
+          (owner === 'release' ? 'registry()===pipe' : '!prior&&registry()===pipe')
+      );
+    }
+    return (
+      owner === 'installTraffic' &&
+      call === 'Object.defineProperty(window,slot,{value:pipe.tag,configurable:true})' &&
+      normalized(ancestor(n, ts.isIfStatement)?.expression) === '!prior' &&
+      guardsBefore(n).includes('window.top!==window')
+    );
+  }
+  function telemetryRead(n: ts.Node, name: string, receiver?: ts.Expression) {
+    if (
+      [
+        'Generate',
+        'generateQuietPrompt',
+        'generateRaw',
+        'substituteParams',
+        'substituteParamsExtended',
+        'executeMacro',
+        'evalMacro',
+        'EJS',
+        'ejs',
+      ].includes(name)
+    )
+      fail('TELEMETRY:execute', n);
+    if (file !== pipeline) return;
+    if (name === 'headers') {
+      const call = ancestor(n, ts.isCallExpression);
+      if (
+        !receiver ||
+        type(receiver) !== 'Response' ||
+        !call ||
+        !inside(n, 'publish') ||
+        !["response?.headers.get('content-type')", "response?.headers.get('content-length')"].includes(
+          normalized(call) ?? '',
+        )
+      )
+        fail('TELEMETRY:metadata', n);
+    }
+    if (
+      (receiver || ts.isBindingElement(n)) &&
+      [
+        'clone',
+        'text',
+        'json',
+        'arrayBuffer',
+        'formData',
+        'getReader',
+        'body',
+        'bodyUsed',
+        'blob',
+        'bytes',
+      ].includes(name)
+    )
+      fail('TELEMETRY:metadata', n);
+  }
   function checkRead(n: ts.Node, name?: string, receiver?: ts.Expression) {
     if (name === undefined) {
       if (receiver) {
+        if (file === pipeline && ['Response', 'Request', 'Headers', 'RequestInit'].includes(type(receiver)))
+          fail('TELEMETRY:metadata', n);
         const obj = constant(receiver);
         if (
           ['window', 'globalThis', 'self', 'document'].includes(obj.getText()) ||
@@ -368,14 +494,30 @@ function audit(sf: ts.SourceFile, file: string, checker: ts.TypeChecker) {
       return;
     }
     if (receiver) checkStores(n, name, receiver);
-    if (['fetch', 'XMLHttpRequest', 'FetchPipeline'].includes(name)) fail('MUTATION:network', n);
+    telemetryRead(n, name, receiver);
+    if (
+      ['fetch', 'XMLHttpRequest', 'FetchPipeline'].includes(name) &&
+      !(name === 'fetch' && networkAccess(n, receiver))
+    )
+      fail('MUTATION:network', n);
     if (
       ['constructor', 'prototype', '__proto__', 'fn'].includes(name) &&
       receiver &&
       (name !== 'fn' || ['$', 'jQuery'].includes(constant(receiver).getText()))
     )
       fail('MUTATION:shared', n);
-    if (restricted.has(name) && (name === '_data' || ![native, bootstrap, preflight, stream].includes(file)))
+    if (
+      restricted.has(name) &&
+      !(
+        name === 'getContext' &&
+        file === layers &&
+        receiver &&
+        type(receiver) === 'HTMLCanvasElement' &&
+        nameOf(callable(n)) === 'glyphEvidence' &&
+        normalized(n.parent) === "doc.createElement('canvas').getContext('2d')"
+      ) &&
+      (name === '_data' || ![native, bootstrap, preflight, stream].includes(file))
+    )
       fail('BOUNDARY:host', n);
     if (name === 'executeSlashCommandsWithOptions') checkExecutor(n);
     if (name === 'saveSettingsDebounced' && ![preflight, native].includes(file))
@@ -422,6 +564,7 @@ function audit(sf: ts.SourceFile, file: string, checker: ts.TypeChecker) {
 
   function assignment(n: ts.Node, receiver: ts.Expression, name: string | undefined, how: string) {
     checkRead(n, name, receiver);
+    if (name === 'fetch' && how === '=' && networkAccess(n, receiver)) return;
     const r = unwrap(receiver);
     const canonical = constant(r);
     const target = canonical.getText();
@@ -835,6 +978,14 @@ function audit(sf: ts.SourceFile, file: string, checker: ts.TypeChecker) {
       methodName === 'createElement' &&
       key(a) === 'style' &&
       !['ui/mount.ts', 'ui/shadowHost.ts'].includes(file) &&
+      !(
+        file === layers &&
+        nameOf(callable(n)) === 'attach' &&
+        receiver &&
+        type(receiver) === 'Document' &&
+        normalized(n) === "doc.createElement('style')" &&
+        normalized(sf)?.includes('this.sheet?.remove()')
+      ) &&
       !(file === 'modules/perf/effects.ts' && sf.text.includes('.remove()'))
     )
       fail('LIFETIME:style', n);
@@ -895,6 +1046,7 @@ function audit(sf: ts.SourceFile, file: string, checker: ts.TypeChecker) {
         ['deleteProperty', 'defineProperty', 'getOwnPropertyDescriptor'].includes(methodName) ||
         ((objectMethod || fromBinding) && (methodName === 'get' || methodName === 'set'))
       ) {
+        if (realmSlot(n, a, b)) return;
         const k = key(b);
         if (methodName === 'get' || methodName === 'getOwnPropertyDescriptor') checkRead(n, k, a);
         else {
@@ -965,7 +1117,15 @@ function audit(sf: ts.SourceFile, file: string, checker: ts.TypeChecker) {
 
   function edge(n: ts.Node, spec: string) {
     if (file.startsWith('modules/perf/') && /(?:adapters|core)\//.test(spec)) fail('BOUNDARY:host', n);
-    if (denied.test(spec)) fail('BOUNDARY:m1b', n);
+    if (
+      denied.test(spec) &&
+      !(
+        file === 'engines/telemetry/promptTelemetry.ts' &&
+        spec === './fetchPipeline' &&
+        ts.isImportDeclaration(n)
+      )
+    )
+      fail('BOUNDARY:m1b', n);
     if (
       (/\bui\//.test(spec) && !ui && file !== 'index.ts') ||
       (ui &&
@@ -987,6 +1147,18 @@ function audit(sf: ts.SourceFile, file: string, checker: ts.TypeChecker) {
       fail('BOOT:side-effect', n);
   }
   function visit(n: ts.Node) {
+    if (
+      file === pipeline &&
+      (ts.isStringLiteralLike(n) || ts.isBinaryExpression(n)) &&
+      /^(?:authorization|x-api-key|cookie|set-cookie|headers)$/i.test(key(n) ?? '')
+    )
+      fail('TELEMETRY:metadata', n);
+    if (
+      file.startsWith('engines/telemetry/') &&
+      ts.isCallExpression(n) &&
+      ['setInterval', 'setTimeout'].includes(method(n.expression) ?? '')
+    )
+      fail('TELEMETRY:execute', n);
     if (ts.isImportDeclaration(n) || ts.isExportDeclaration(n)) {
       if (
         n.moduleSpecifier &&
@@ -1107,7 +1279,7 @@ function audit(sf: ts.SourceFile, file: string, checker: ts.TypeChecker) {
       fail('BOUNDARY:cast', n);
     ts.forEachChild(n, visit);
   }
-  if (denied.test(file)) fail('BOUNDARY:m1b', sf);
+  if (file !== pipeline && denied.test(file)) fail('BOUNDARY:m1b', sf);
   visit(sf);
   return [...issues];
 }

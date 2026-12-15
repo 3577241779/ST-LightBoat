@@ -1,5 +1,11 @@
+import { SafeLayers, bodyStack } from '../engines/typography/safeLayers';
 import { deleting, type StHost, type HostMessage } from './stHost';
-import type { RenderState, LightBoatPreferences, FontId, LightBoatBusinessActions } from '../types/contract';
+import type {
+  RenderState,
+  LightBoatPreferences,
+  TypographyState,
+  LightBoatBusinessActions,
+} from '../types/contract';
 import { LIGHTBOAT_LIMITS as L, LIGHTBOAT_META as M } from '../types/contract';
 import { HeightCache, inspectShell } from '../engines/fluidity/pureTextRenderReduce';
 import { inspectMessage } from '../engines/context/messages';
@@ -88,7 +94,7 @@ function hasSelection(doc: Document, row?: HTMLElement) {
   for (let i = 0; i < sel.rangeCount; i++) if (sel.getRangeAt(i).intersectsNode(row)) return true;
   return false;
 }
-type Layout = { prefs: LightBoatPreferences; applied: FontId | null };
+type Layout = { prefs: LightBoatPreferences; typography: TypographyState };
 type Counts = { fluid: RenderState; paragraphs: number; skipped: number };
 type Locate = LightBoatBusinessActions['locateMountedMessage'];
 
@@ -119,6 +125,7 @@ export class ChatDom {
   private cancelJump: (() => void) | undefined;
   private cleanup: Array<() => void> = [];
   private ownedCv = new Styles(cv);
+  private layers = new SafeLayers();
   private ownedFont = new Styles(font);
   private heights = new HeightCache();
   private version = 0;
@@ -303,6 +310,7 @@ export class ChatDom {
     if (this.dead || this.suspended) return;
     let reindex = false;
     for (const change of records) {
+      if (this.layers.consumes(change)) continue;
       const element = change.target instanceof Element ? change.target : change.target.parentElement;
       if (
         !element ||
@@ -419,6 +427,7 @@ export class ChatDom {
     const b = this.bindings.get(row);
     if (!b) return;
     this.bindings.delete(row);
+    this.layers.release(row);
     this.count(b.sample, -1);
     b.stop?.();
     const { body, paragraphs, heightSource } = b.sample;
@@ -434,6 +443,7 @@ export class ChatDom {
   reset() {
     this.cancelJump?.();
     this.scheduler.invalidate('node');
+    this.layers.clear();
     for (const row of this.bindings.keys()) this.withdraw(row);
     this.heights.reset();
     this.dirty.clear();
@@ -453,6 +463,7 @@ export class ChatDom {
     this.version++;
     this.heights.reset();
     this.ownedFont.clear();
+    this.layers.clear();
     this.schedule();
   }
   changed() {
@@ -551,7 +562,7 @@ export class ChatDom {
       row,
       row.contains(doc.activeElement) || hasSelection(doc, row),
       foreign,
-      (node) => this.ownedFont.ownsOnly(node),
+      (node) => this.ownedFont.ownsOnly(node) || this.layers.owns(node),
       (node) => doc.defaultView?.getComputedStyle(node).display === 'none',
       (node) => node === previous?.body && node.getAttribute(marker) === previous.heightSource,
     );
@@ -628,6 +639,7 @@ export class ChatDom {
     this.count(sample, 1);
     if (!body) return;
     for (const p of paragraphs) this.ownedFont.update(p, sample.font);
+    this.layers.apply(row, paragraphs);
     this.ownedCv.update(body, sample.target);
     if (heightSource && body.getAttribute(marker) !== heightSource) body.setAttribute(marker, heightSource);
     if (sample.observe && !binding.stop) {
@@ -645,13 +657,17 @@ export class ChatDom {
   private read() {
     const view = this.host.view(),
       fluid = this.initial();
-    const { prefs, applied } = this.layout();
+    const { prefs, typography } = this.layout(),
+      layoutVersion = this.version;
     const rect = this.root?.getBoundingClientRect();
     const active = !view.streaming && this.observingLayout && !!rect && !deleting(this.host.doc);
     const props: Properties = {};
-    if (applied) props['font-family'] = 'st-lightboat-font-' + applied;
-    if (prefs.fontSizePx !== null) props['font-size'] = prefs.fontSizePx + 'px';
-    if (prefs.lineHeight !== null) props['line-height'] = String(prefs.lineHeight);
+    const stack = bodyStack(typography);
+    if (stack) props['font-family'] = stack;
+    if (typography.layers.body.enabled) {
+      if (prefs.fontSizePx !== null) props['font-size'] = prefs.fontSizePx + 'px';
+      if (prefs.lineHeight !== null) props['line-height'] = String(prefs.lineHeight);
+    }
     const updates = new Map<HTMLElement, Sample>();
     if (active) {
       for (const row of this.candidates()) {
@@ -662,11 +678,21 @@ export class ChatDom {
     }
     return () => {
       this.suspended = view.streaming;
+      if (layoutVersion !== this.version) return;
       if (!active) this.reset();
-      else
+      else {
+        const split =
+          typography.userEnabled &&
+          (typography.layers.dialogue.enabled || typography.layers.custom.enabled) &&
+          this.host.canSplitText();
+        this.layers.prepare(typography, this.host.doc, split);
         for (const [row, sample] of updates) {
-          if (row.parentElement === this.root && row.isConnected) this.apply(row, sample);
+          if (row.parentElement !== this.root || !row.isConnected) continue;
+          if (hasSelection(this.host.doc, row) || row.contains(this.host.doc.activeElement))
+            this.withdraw(row);
+          else this.apply(row, sample);
         }
+      }
       this.onStats({
         fluid: {
           ...fluid,

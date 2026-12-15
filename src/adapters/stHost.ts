@@ -502,6 +502,16 @@ function watchLoads(
 // 失败的保存即使先于后继写入回执，也不能成为后继的回滚基线。
 // 键由本扩展创建，无常驻配置/账户索引。仅未决后继引用旧对象时保留。
 const rejectedNext = new WeakMap<object, unknown>();
+const telemetryEvents = [
+  'GENERATION_STARTED',
+  'STREAM_TOKEN_RECEIVED',
+  'CHAT_COMPLETION_PROMPT_READY',
+  'GENERATE_BEFORE_COMBINE_PROMPTS',
+  'GENERATE_AFTER_COMBINE_PROMPTS',
+  'GENERATION_ENDED',
+  'GENERATION_STOPPED',
+] as const;
+export type TelemetryEvent = (typeof telemetryEvents)[number];
 export class StHost {
   private readonly gate: LoadGate;
   private deferred = false;
@@ -584,6 +594,18 @@ export class StHost {
           matches(this.gate.target, identity(ctx, this.account(), this.bindings)))) &&
       a?.loaded === true &&
       !a.switching
+    );
+  }
+  canSplitText() {
+    const a = attempt(() => this.bindings.activity?.(), undefined);
+    return (
+      !this.deferred &&
+      a?.generating === false &&
+      a.swiping === false &&
+      a.switching === false &&
+      a.editing === false &&
+      this.loaded() &&
+      !deleting(this.doc)
     );
   }
   canPrepend() {
@@ -828,6 +850,39 @@ export class StHost {
       writerConflict: a?.otherWriter !== false || conflict,
       messages: session.kind === 'none' ? [] : (ctx.chat ?? []),
     };
+  }
+  /** 独立开关，不让 token 事件触发聊天重扫。订阅不返回可替换宿主载荷的值。 */
+  observeTelemetry(receive: (event: TelemetryEvent, args: readonly unknown[]) => void) {
+    const { eventSource: bus, eventTypes: types } = this.context();
+    if (
+      !bus ||
+      !types?.['GENERATION_STARTED'] ||
+      !types['GENERATION_ENDED'] ||
+      typeof bus.on !== 'function' ||
+      typeof bus.removeListener !== 'function'
+    )
+      return null;
+    let active = true;
+    const off: Array<() => void> = [];
+    const close = () => {
+      active = false;
+      disposeAll(off);
+    };
+    try {
+      for (const event of telemetryEvents) {
+        const name = types[event];
+        if (!name) continue;
+        const handler = (...args: unknown[]) => {
+          if (active) attempt(() => receive(event, args), undefined);
+        };
+        off.push(() => bus.removeListener(name, handler));
+        bus.on(name, handler);
+      }
+      return close;
+    } catch {
+      close();
+      return null;
+    }
   }
   observe(fn: (e: HostEvent, key?: string, args?: readonly unknown[]) => void) {
     const clean: Array<() => void> = [];
