@@ -14,7 +14,7 @@ function tools(m: HostMessage) {
   const extra = m.extra;
   return record(extra) && ('tool_invocations' in extra || 'tool_call_id' in extra || 'tool_calls' in extra);
 }
-export function inspectMessage(m: HostMessage | undefined) {
+export function inspectMessage(m: HostMessage | undefined, restoring = false) {
   const hidden = m?.is_system === true || m?.is_hidden === true;
   const x = m?.extra;
   const swipes = m?.swipes,
@@ -28,7 +28,7 @@ export function inspectMessage(m: HostMessage | undefined) {
     : swipes === undefined && (id === undefined || id === 0);
   const ordinary =
     !!m &&
-    (m.is_system === false || m.is_system === undefined) &&
+    (restoring ? m.is_system === true : m.is_system === false || m.is_system === undefined) &&
     (m.is_hidden === undefined || m.is_hidden === false) &&
     typeof m.is_user === 'boolean' &&
     typeof m.mes === 'string' &&
@@ -48,6 +48,26 @@ export function classify(messages: readonly HostMessage[], i: number) {
 }
 export function eligible(messages: readonly HostMessage[], i: number) {
   return classify(messages, i) === 'eligible';
+}
+/** 原生 /unhide 会清除 is_system，严拒 #0、工具、特殊消息和另有隐藏标记的行。 */
+export function restorable(messages: readonly HostMessage[], i: number) {
+  const m = messages[i],
+    before = messages[i - 1],
+    after = messages[i + 1];
+  // ST 1.19.1 system-messages.js 的默认系统项不一定有 extra.type。
+  const extra = m?.extra;
+  return (
+    i > 0 &&
+    m?.is_system === true &&
+    m.name !== 'SillyTavern System' &&
+    !(
+      record(extra) &&
+      (extra['swipeable'] === false || extra['uses_system_ui'] === true || extra['isSmallSys'] === true)
+    ) &&
+    inspectMessage(m, true).ordinary &&
+    !(before && tools(before)) &&
+    !(after && tools(after))
+  );
 }
 export function sameSession(a: DataView, b: DataView) {
   const x = a.session,
@@ -85,6 +105,9 @@ export function stamp(m: HostMessage) {
     Array.isArray(m?.swipe_info) ? m.swipe_info[id] : undefined,
     e,
     e?.['type'],
+    e?.['swipeable'],
+    e?.['uses_system_ui'],
+    e?.['isSmallSys'],
     e?.['tool_invocations'],
     m && tools(m),
     inspectMessage(m).ordinary,

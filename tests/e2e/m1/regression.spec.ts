@@ -66,7 +66,7 @@ test('原四项：减绘和字体撤权、原生回复与静默隐藏、dryRun�
   const openStorage = async () => {
     await page.locator('#lb-tab-cleaner').click();
     const cleaner = page.locator('#lb-panel-cleaner');
-    await expect(cleaner).toContainText('存储体检（只读）');
+    await expect(cleaner).toContainText('存储体检');
     await expect(cleaner).toContainText(/快照时间：\d\d:\d\d:\d\d/);
     return (await cleaner.innerText()).match(/快照时间：\d\d:\d\d:\d\d/)?.[0];
   };

@@ -1,14 +1,24 @@
 import type { PerfActions, PerfState } from './perfPorts';
-export type { PerfState, PerfPreset, PerfModuleState, PerfActions, ThemeMode, PerfFeature, EntryService, EntrySummary, NextPreferences } from './perfPorts';
+export type {
+  PerfState,
+  PerfPreset,
+  PerfModuleState,
+  PerfActions,
+  ThemeMode,
+  PerfFeature,
+  EntryService,
+  EntrySummary,
+  NextPreferences,
+} from './perfPorts';
 /**
- * 轻舟 (ST-LightBoat) v0.1 — Headless 核心与 UI 强类型契约（K1–K8 + 终审边界补充）
+ * 轻舟 (ST-LightBoat) v0.3 — Headless 核心与 UI 强类型契约（K1–K8 + 终审边界补充）
  *
  * 铁律：
  * 1. 本文件只定义纯类型、共享常量边界与公开/受控内部接口，不包含任何运行期副作用代码。
  * 2. 公开状态（LightBoatState）严禁暴露：可变宿主数组、DOM 实例、字体二进制、Storage 原始键值、命令解析器。
  * 3. UI 独占 Shadow DOM、视口事件（resize/visualViewport/orientationchange）、桌面/紧凑断点与焦点锁；
  *    核心负责纯逻辑决策、资格/代次校验与状态快照；唯一受控适配层负责所有宿主交互。
- * 4. Tab 4（存储体检）在 v0.1 永久只读，公共接口中严禁出现键值原文、选择、导出、删除或恢复写方法。
+ * 4. Tab 4 扫描只读。写入/导出另需一次性预览票据，原文仅进入显式导出返回值。
  */
 
 // ============================================================================
@@ -123,13 +133,7 @@ export type LightBoatErrorCode =
   | 'unknown_error';
 
 export type LightBoatErrorScope =
-  | 'runtime'
-  | 'account'
-  | 'config'
-  | 'fluidity'
-  | 'context'
-  | 'typography'
-  | 'cleaner';
+  'runtime' | 'account' | 'config' | 'fluidity' | 'context' | 'typography' | 'cleaner';
 
 /** 严禁在 message 或任何字段中携带聊天全文、Storage 键值原文或字体二进制（K7） */
 export interface LightBoatError {
@@ -141,8 +145,7 @@ export interface LightBoatError {
 }
 
 export type ActionResult<T = void> =
-  | { readonly ok: true; readonly data: T }
-  | { readonly ok: false; readonly error: LightBoatError };
+  { readonly ok: true; readonly data: T } | { readonly ok: false; readonly error: LightBoatError };
 
 // ============================================================================
 // 3. 生命周期、账户与会话身份（K2）
@@ -368,7 +371,7 @@ export type HideTargetSummary =
   | { readonly mode: 'batch'; readonly targetRange: ClosedIndexRange; readonly targetCount: number };
 
 /**
- * 原生 /hide 唯一提交通道结果分级（P0-β + 终审 §三 边界 1 & 2）：
+ * 原生 /hide 与 /unhide 共享提交通道结果分级（P0-β + 终审 §三 边界 1 & 2）：
  * - 严禁出现 persisted/savedToDisk 成功分支；
  * - ① 调用执行器前失败（not_invoked）：executorInvoked === false，立即销毁确认并释放占位；
  * - ② 已调用执行器（submitted / parse_rejected / aborted / thrown / outcome_unknown）：
@@ -383,7 +386,7 @@ export type HideSubmissionOutcome =
   | (HideTargetSummary & {
       readonly stage: 'submitted';
       readonly executorInvoked: true;
-      readonly message: '已提交原生 /hide，保存状态以宿主为准';
+      readonly message: '已提交原生 /hide，保存状态以宿主为准' | '已提交原生 /unhide，保存状态以宿主为准';
     })
   | {
       readonly stage: 'parse_rejected';
@@ -433,6 +436,7 @@ export type HideSubmissionState =
 
 export type SingleHideBlockedReason =
   | 'group_readonly'
+  | 'pinned'
   | 'in_keep_set'
   | 'invalid_n'
   | 'excluded_in_batch'
@@ -457,6 +461,8 @@ export type NavigatorMessageRow =
       readonly authorName: string;
       readonly snippet: string;
       readonly isMounted: boolean;
+      readonly pinned: boolean;
+      readonly canPin: boolean;
       /** 仅表示可以发起预览，单楼提交权只看 ready_single 的一次性令牌。 */
       readonly canRequestSingleHide: boolean;
       readonly singleHideBlockedReason: SingleHideBlockedReason | null;
@@ -467,6 +473,7 @@ export type NavigatorMessageRow =
       readonly snippet?: never;
       readonly authorName?: never;
       readonly rowToken?: never;
+      readonly restoreRowToken?: MessageRowToken;
       readonly statusLabel: '隐藏或系统' | '特殊或未知';
       readonly isMounted: boolean;
       readonly isIndexZero: boolean;
@@ -493,6 +500,9 @@ export type NativeHideCommandStatus =
   | { readonly status: 'unverified'; readonly reason: 'missing_baseline' };
 
 export interface ContextState {
+  readonly archive: ArchiveState;
+  readonly unhidePreview: UnhidePreview;
+  readonly unhideCommandStatus: NativeHideCommandStatus;
   readonly session: ChatSessionIdentity;
   /** 页面临时输入原文本与解析后的有效正安全整数（不写宿主设置） */
   readonly keepRecentInput: string;
@@ -546,7 +556,7 @@ export interface TypographyState {
 }
 
 // ============================================================================
-// 8. Tab 4：存储体检（永久只读，K4）
+// 8. Tab 4：存储体检（扫描只读，操作另需凭据）
 // ============================================================================
 
 export type StorageSuspectedCategory =
@@ -564,6 +574,7 @@ export interface StorageCheckupItem {
   readonly value?: never;
   readonly selected?: never;
   readonly approxTextBytes: number;
+  readonly protected: boolean;
   readonly suspectedCategory: StorageSuspectedCategory;
 }
 
@@ -619,7 +630,7 @@ export interface BusinessState {
   readonly fluidity: FluidityState;
   readonly context: ContextState;
   readonly typography: TypographyState;
-  readonly cleaner: StorageCheckupState;
+  readonly cleaner: StorageCheckupState & CleanupState;
 }
 
 /**
@@ -634,10 +645,10 @@ export interface SafeModeRecoveryActions {
 
 /**
  * 正常模式下的完整公开意图接口（K1 / K8）：
- * - Tab 4 仅暴露 rescan 与 setSearchQuery，无任何写入/导出/删除/恢复方法；
+ * - Tab 4 原扫描仍只读，受控操作统一经 CleanupActions 预览与一次消费。
  * - Tab 2 不接受裸起止索引、命令字符串或布尔确认，仅接受不透明 confirmationToken。
  */
-export interface LightBoatBusinessActions extends PerfActions {
+export interface LightBoatBusinessActions extends PerfActions, ArchiveActions, CleanupActions {
   readonly kind: 'business';
 
   // --- 全局与安全直通 ---
@@ -756,3 +767,158 @@ export type LightBoatController = ControllerLifecycle &
         readonly actions: SafeModeRecoveryActions;
       }
   );
+
+export type ArchiveMode = 'manual_remind' | 'auto_step';
+export type ChatScopeToken = Brand<symbol, 'ChatScopeToken'>;
+export type UnhideToken = Brand<symbol, 'UnhideToken'>;
+export interface ArchiveProfile {
+  readonly mode: ArchiveMode;
+  readonly keep: number;
+  readonly threshold: number;
+}
+export interface ArchiveState {
+  readonly scope: ChatScopeToken | null;
+  readonly defaults: ArchiveProfile;
+  readonly profile: ArchiveProfile;
+  readonly hasOverride: boolean;
+  readonly pinCount: number;
+  readonly protectedCount: number;
+  readonly archivableCount: number;
+  readonly reminderCount: number;
+  readonly pending: boolean;
+  readonly saving: boolean;
+  readonly writable: boolean;
+  readonly autoFuse: LightBoatErrorCode | null;
+  readonly lastAutoStage: HideSubmissionOutcome['stage'] | null;
+}
+export type RowIntent = {
+  readonly originalIndex: number;
+  readonly rowToken: MessageRowToken;
+  readonly chatLoadEpoch: ChatLoadEpoch;
+};
+export type UnhidePreview =
+  | { readonly status: 'idle' }
+  | ({
+      readonly previewRevision: PreviewRevision;
+      readonly targetRange: ClosedIndexRange;
+      readonly mode: 'batch' | 'single';
+      readonly targetCount: number;
+      readonly chatFile: string;
+      readonly loadEpoch: ChatLoadEpoch;
+    } & (
+      | { readonly status: 'ready'; readonly confirmationToken: UnhideToken }
+      | { readonly status: 'readonly'; readonly error: LightBoatError }
+    ));
+export interface ArchiveActions {
+  togglePinMessage(input: RowIntent): Promise<ActionResult>;
+  clearChatPins(scope: ChatScopeToken): Promise<ActionResult>;
+  setArchiveDefaults(input: { readonly keep: number; readonly threshold: number }): Promise<ActionResult>;
+  setChatArchive(
+    input: { readonly scope: ChatScopeToken } & (
+      | { readonly mode: 'inherit' }
+      | { readonly mode: 'manual_remind'; readonly keep: number; readonly threshold: number }
+      | {
+          readonly mode: 'auto_step';
+          readonly keep: number;
+          readonly threshold: number;
+          readonly authorized: true;
+        }
+    ),
+  ): Promise<ActionResult>;
+  requestSingleUnhidePreview(input: RowIntent): ActionResult<PreviewRevision>;
+  openBatchUnhidePreview(scope: ChatScopeToken): ActionResult<PreviewRevision>;
+  cancelUnhidePreview(rev: PreviewRevision): void;
+  confirmUnhide(input: {
+    readonly confirmationToken: UnhideToken;
+    readonly previewRevision: PreviewRevision;
+    readonly start?: never;
+    readonly end?: never;
+  }): Promise<ActionResult<HideSubmissionOutcome>>;
+}
+
+export type CheckupDomain = 'databases' | 'buckets' | 'vault' | 'dom';
+export type ScanPhase = 'idle' | 'scanning' | 'ready' | 'blocked' | 'timeout' | 'error';
+export interface DatabaseEstimate {
+  readonly name: string;
+  readonly protected: boolean;
+  readonly method: 'sample' | 'protected' | 'unavailable';
+  readonly sampleCount: number;
+  readonly approximateBytes: number | null;
+}
+export interface BucketEstimate {
+  readonly name: string;
+  readonly phase: ScanPhase;
+  readonly entries: number | null;
+  readonly knownBytes: number | null;
+  readonly unknownCount: number;
+}
+export interface VaultMeta {
+  readonly id: string;
+  readonly key: string;
+  readonly rawValue?: never;
+  readonly digest?: never;
+  readonly value?: never;
+  readonly category: StorageSuspectedCategory;
+  readonly origin: string;
+  readonly deletedAtMs: number;
+  readonly approxTextBytes: number;
+  readonly source: 'cleanup' | 'overwrite' | 'import';
+}
+export type CleanupRequest =
+  | {
+      readonly kind: 'recycle';
+      readonly keys: readonly string[];
+      readonly scanGeneration: StorageScanGeneration;
+    }
+  | { readonly kind: 'restore'; readonly id: string }
+  | { readonly kind: 'purge'; readonly ids: readonly string[] }
+  | { readonly kind: 'clear_bucket'; readonly name: string }
+  | { readonly kind: 'import'; readonly json: string }
+  | { readonly kind: 'export'; readonly ids: readonly string[] | 'all' };
+export type CleanupToken = Brand<symbol, 'CleanupToken'>;
+export interface CleanupPreview {
+  readonly token: CleanupToken;
+  readonly kind: CleanupRequest['kind'];
+  readonly names: readonly string[];
+  readonly conflict: boolean;
+  readonly origin: string;
+  readonly entries: number;
+}
+export interface CleanupReceipt {
+  readonly kind: CleanupRequest['kind'];
+  readonly completed: number;
+  readonly requested: number;
+  readonly failed: LightBoatErrorCode | null;
+  readonly backedUp: number;
+  readonly skipped: boolean;
+}
+export interface PortableBackup {
+  readonly fileName: string;
+  readonly mime: 'application/octet-stream';
+  readonly json: string;
+}
+export interface CleanupState {
+  readonly phases: Readonly<Record<CheckupDomain, ScanPhase>>;
+  readonly databases: readonly DatabaseEstimate[];
+  readonly buckets: readonly BucketEstimate[];
+  readonly vault: readonly VaultMeta[];
+  readonly dom: {
+    readonly chatRows: number | null;
+    readonly images: number;
+    readonly frames: number;
+    readonly covered: number | null;
+  } | null;
+  readonly busy: boolean;
+  readonly preview: CleanupPreview | null;
+  readonly lastReceipt: CleanupReceipt | null;
+}
+export interface CleanupActions {
+  inspectDomain(domain: CheckupDomain): Promise<ActionResult>;
+  measureBucket(name: string): Promise<ActionResult>;
+  previewCleanup(request: CleanupRequest): Promise<ActionResult<CleanupPreview>>;
+  cancelCleanup(token: CleanupToken): void;
+  confirmCleanup(
+    token: CleanupToken,
+    conflict?: 'overwrite' | 'skip',
+  ): Promise<ActionResult<CleanupReceipt & { readonly export?: PortableBackup }>>;
+}

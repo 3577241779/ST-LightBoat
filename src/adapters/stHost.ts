@@ -96,6 +96,8 @@ export interface HostBindings {
   offline?: () => boolean;
   native?: NativeBaseline;
   nativeConflict?: boolean;
+  nativeUnhide?: NativeBaseline;
+  unhideConflict?: boolean;
   subscribe?: (fn: (event: HostEvent) => void) => () => void;
   isParserError?: (e: unknown) => boolean;
 }
@@ -144,13 +146,27 @@ export function verifyNative1191(
   ctx: HostContext,
   slash: Record<string, unknown> | undefined,
   parserModule: Record<string, unknown> | undefined,
-): Pick<HostBindings, 'native' | 'nativeConflict'> {
+): Pick<HostBindings, 'native' | 'nativeConflict' | 'nativeUnhide' | 'unhideConflict'> {
   if (!slash || !parserModule) return {};
+  const hide = verifyCommand(ctx, slash, parserModule, 'hide');
+  const restore = verifyCommand(ctx, slash, parserModule, 'unhide');
+  return {
+    ...hide,
+    ...(restore.native ? { nativeUnhide: restore.native } : {}),
+    ...(restore.nativeConflict ? { unhideConflict: true } : {}),
+  };
+}
+function verifyCommand(
+  ctx: HostContext,
+  slash: Record<string, unknown>,
+  parserModule: Record<string, unknown>,
+  name: 'hide' | 'unhide',
+): Pick<HostBindings, 'native' | 'nativeConflict'> {
   const execute = ctx.executeSlashCommandsWithOptions,
     parser = ctx.SlashCommandParser;
   const registry = parser?.commands;
   const lookup = slash['parser'];
-  const command = registry?.['hide'];
+  const command = registry?.[name];
   if (typeof execute !== 'function' || !parser || !registry || !record(command)) return {};
   if (
     execute !== slash['executeSlashCommandsWithOptions'] ||
@@ -158,8 +174,8 @@ export function verifyNative1191(
     typeof parserModule['SlashCommandParser'] !== 'function' ||
     !record(lookup) ||
     lookup['commands'] !== registry ||
-    !Object.hasOwn(registry, 'hide') ||
-    command['name'] !== 'hide' ||
+    !Object.hasOwn(registry, name) ||
+    command['name'] !== name ||
     typeof command['callback'] !== 'function' ||
     command['isExtension'] !== false ||
     command['isThirdParty'] !== false
@@ -199,6 +215,8 @@ export function deleting(doc: Document) {
   );
 }
 
+const unhideConflicts = new WeakSet<Document>();
+const unhideOrigins = new WeakMap<Document, NativeBaseline>();
 const conflicts = new WeakSet<Document>();
 const origins = new WeakMap<Document, NativeBaseline>();
 export interface DataView {
@@ -208,6 +226,8 @@ export interface DataView {
   idle: boolean;
   streaming: boolean;
   command: NativeHideCommandStatus;
+  unhide: NativeHideCommandStatus;
+  writerConflict: boolean;
 }
 export type Outcome = HideSubmissionOutcome['stage'];
 export interface Dispatch {
@@ -239,6 +259,7 @@ export function accountKey(a: AccountIdentity) {
 
 const channels = new WeakMap<Document, PageChannel>();
 export class PageChannel {
+  autoFuse: import('../types/contract').LightBoatErrorCode | null = null;
   private static serial = 0;
   private listeners = new Set<() => void>();
   private value: HideSubmissionState = { status: 'idle', lastOutcome: null };
@@ -485,6 +506,7 @@ export class StHost {
   private readonly gate: LoadGate;
   private deferred = false;
   private baseline: NativeBaseline | undefined;
+  private restoration: NativeBaseline | undefined;
   private starting = false;
   private sawGeneration = false;
   constructor(
@@ -501,6 +523,24 @@ export class StHost {
   }
   get chatElement() {
     return attempt(() => this.bindings.chatElement?.(), undefined);
+  }
+  /** 1.19.1 onErrorStreaming 也广播 RECEIVED/RENDERED，必须核对本轮处理器。 */
+  completedReply(index: number) {
+    return attempt(() => {
+      const p = this.bindings.processor?.();
+      if (p == null) return true;
+      if (
+        !record(p) ||
+        p['messageId'] !== index ||
+        p['type'] !== 'normal' ||
+        p['isStopped'] !== false ||
+        p['isFinished'] !== true
+      )
+        return false;
+      const abort = p['abortController'];
+      const signal = record(abort) ? abort['signal'] : null;
+      return record(signal) && signal['aborted'] === false;
+    }, false);
   }
   get processor() {
     return attempt(() => this.bindings.processor?.(), undefined);
@@ -557,6 +597,39 @@ export class StHost {
       !this.deferred &&
       !deleting(this.doc)
     );
+  }
+  // 与 v1/v2 分键。按账户分隔；保存未决时不承认临时授权。
+  archiveActor(id: string) {
+    const c = attempt(() => this.bindings.currentCharacter?.(id), null);
+    return record(c) && typeof c['avatar'] === 'string' ? 'avatar:' + c['avatar'] : 'id:' + id;
+  }
+  archiveValue() {
+    return attempt(() => this.bindings.getContext().extensionSettings?.['st_lightboat_archive_v1'], null);
+  }
+  async saveArchive(previous: unknown, next: object) {
+    const ctx = this.context(),
+      bag = ctx.extensionSettings,
+      key = 'st_lightboat_archive_v1';
+    if (
+      !bag ||
+      !ctx.saveSettingsDebounced ||
+      !accountKey(this.account()) ||
+      bag[key] !== previous ||
+      this.settings().status !== 'known_writable'
+    )
+      return false;
+    try {
+      bag[key] = next;
+      if (bag[key] !== next || (await ctx.saveSettingsDebounced()) === false || bag[key] !== next)
+        throw Error();
+      return true;
+    } catch {
+      if (bag[key] === next) {
+        if (previous === undefined) delete bag[key];
+        else bag[key] = previous;
+      }
+      return false;
+    }
   }
   nextSettings() {
     return attempt(() => {
@@ -643,17 +716,18 @@ export class StHost {
         ? { status: 'paginated', count }
         : { status: 'unavailable' };
   }
-  private inspect(ctx: HostContext): NativeHideCommandStatus {
+  private inspect(ctx: HostContext, name: 'hide' | 'unhide' = 'hide'): NativeHideCommandStatus {
+    const denied = name === 'hide' ? conflicts : unhideConflicts;
     const conflict = (): NativeHideCommandStatus => {
-      conflicts.add(this.doc);
+      denied.add(this.doc);
       return { status: 'ownership_conflict', error: error('context', 'command_ownership_conflict') };
     };
-    if (conflicts.has(this.doc)) return conflict();
+    if (denied.has(this.doc)) return conflict();
     try {
-      const base = this.baseline,
+      const base = name === 'hide' ? this.baseline : this.restoration,
         parser = ctx.SlashCommandParser,
         registry = parser?.commands,
-        c = registry?.['hide'];
+        c = registry?.[name];
       if (!base) {
         if (
           !record(c) ||
@@ -668,12 +742,12 @@ export class StHost {
         ctx.executeSlashCommandsWithOptions !== base.execute ||
         parser !== base.parser ||
         registry !== base.registry ||
-        !Object.hasOwn(registry, 'hide') ||
+        !Object.hasOwn(registry, name) ||
         !record(c) ||
         c !== base.command ||
         c['callback'] !== base.callback ||
         typeof c['callback'] !== 'function' ||
-        c['name'] !== 'hide' ||
+        c['name'] !== name ||
         c['isExtension'] !== false ||
         c['isThirdParty'] !== false ||
         (base.consistent && !base.consistent())
@@ -685,6 +759,12 @@ export class StHost {
     }
   }
   start() {
+    if (this.bindings.unhideConflict) unhideConflicts.add(this.doc);
+    if (this.bindings.nativeUnhide) {
+      this.restoration = unhideOrigins.get(this.doc) ?? Object.freeze({ ...this.bindings.nativeUnhide });
+      if (this.inspect(this.context(), 'unhide').status === 'verified_native' && this.restoration.consistent)
+        unhideOrigins.set(this.doc, this.restoration);
+    }
     if (this.bindings.nativeConflict) conflicts.add(this.doc);
     if (this.bindings.native) {
       this.baseline = origins.get(this.doc) ?? Object.freeze({ ...this.bindings.native });
@@ -734,18 +814,24 @@ export class StHost {
       !chatRoot(this.doc)?.querySelector(
         '.edit_textarea,.reasoning_edit_textarea,#curEditTextarea,[contenteditable=true]',
       );
+    const command = this.inspect(ctx);
+    const unhide = this.inspect(ctx, 'unhide');
+    // 缺少 unhide 基线只影响恢复。已证实的命令劫持则让整个写通道降级。
+    const conflict = command.status === 'ownership_conflict' || unhide.status === 'ownership_conflict';
     return {
       account,
       session,
       streaming,
-      idle,
-      command: this.inspect(ctx),
+      idle: idle && !conflict,
+      command,
+      unhide,
+      writerConflict: a?.otherWriter !== false || conflict,
       messages: session.kind === 'none' ? [] : (ctx.chat ?? []),
     };
   }
-  observe(fn: (e: HostEvent) => void) {
+  observe(fn: (e: HostEvent, key?: string, args?: readonly unknown[]) => void) {
     const clean: Array<() => void> = [];
-    const emit = (e: HostEvent) => {
+    const emit = (e: HostEvent, key?: string, args?: readonly unknown[]) => {
       if (e === 'session' || e === 'account') {
         this.deferred = false;
       }
@@ -754,14 +840,14 @@ export class StHost {
         this.sawGeneration = false;
         this.starting = true;
         try {
-          fn(e);
+          fn(e, key, args);
         } finally {
           this.starting = false;
         }
         return;
       }
       if (e === 'end') this.deferred = false;
-      fn(e);
+      fn(e, key, args);
     };
     const { eventSource: s, eventTypes: t } = this.context();
     if (s && t) {
@@ -793,7 +879,7 @@ export class StHost {
         const name = t[key],
           cb = (...args: unknown[]) => {
             if (key === 'GENERATION_STARTED' && args[2] === true) return;
-            emit(kind);
+            emit(kind, key, args);
           };
         if (name) {
           s.on(name, cb);
@@ -815,14 +901,15 @@ export class StHost {
     const slot = pageChannel(this.doc).state;
     if (!consumePermit(permit, this) || slot.status !== 'prechecking' || slot.submissionId !== permit.id)
       return { invoked: false, result: Promise.resolve('not_invoked') };
-    const { start, end, view: validated } = permit;
+    const { start, end, view: validated, command } = permit;
+    const baseline = command === 'unhide' ? this.restoration : this.baseline;
     const ctx = this.context(),
       exec = ctx.executeSlashCommandsWithOptions;
     if (
       !exec ||
-      exec !== this.baseline?.execute ||
+      exec !== baseline?.execute ||
       !permit.validAtDispatch(this.view()) ||
-      this.inspect(ctx).status !== 'verified_native' ||
+      this.inspect(ctx, command).status !== 'verified_native' ||
       !Number.isSafeInteger(start) ||
       !Number.isSafeInteger(end) ||
       start < 1 ||
@@ -844,7 +931,7 @@ export class StHost {
       // 异步执行器可能在真正运行回调前让出控制。保留对象和原顺序，不复制正文。
       const order = ctx.chat.slice();
       const targetRefs = order.slice(start, end + 1);
-      const result = exec('/hide ' + start + '-' + end, {
+      const result = exec((command === 'hide' ? '/hide ' : '/unhide ') + start + '-' + end, {
         handleParserErrors: false,
         handleExecutionErrors: false,
         onProgress: (done, total) => {
@@ -865,7 +952,8 @@ export class StHost {
                 after.messages.length !== order.length ||
                 !order.every((m, i) => after.messages[i] === m) ||
                 targetRefs.length !== end - start + 1 ||
-                !targetRefs.every((m) => m.is_system === true)
+                !targetRefs.every((m) => m.is_system === (command === 'hide')) ||
+                (command === 'unhide' ? after.unhide : after.command).status !== 'verified_native'
               )
                 return 'outcome_unknown';
               return 'submitted';

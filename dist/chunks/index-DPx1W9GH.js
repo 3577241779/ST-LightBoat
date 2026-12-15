@@ -9,7 +9,7 @@ async function O(e, r = location.search, s = () => !0) {
   if (w(r) || w(globalThis.location?.search ?? "") || !s()) return h;
   const p = await e();
   if (!s()) return h;
-  const { createController: c } = await import("./createController-COJlYUoy.js").then((f) => f.c);
+  const { createController: c } = await import("./createController-BcUhcGGH.js").then((f) => f.c);
   return s() ? c({ ...p, search: r }) : h;
 }
 const d = /* @__PURE__ */ new WeakMap(), u = /* @__PURE__ */ new WeakMap();
@@ -65,7 +65,7 @@ function E(e = document, r = window, s = r.location?.search ?? "") {
         const { mountColdSafeRecoveryCard: i } = await import("./safeEntry-CfmyMT96.js");
         return n() && o.push(i(a, e)), t;
       }
-      const [{ createLiveHostBindings: v }, { mountLightBoatEntries: P, createEntryService: R }] = await Promise.all([import("./bootstrap1191-CitctSRa.js"), import("./mount-E6oQBlrJ.js")]);
+      const [{ createLiveHostBindings: v }, { mountLightBoatEntries: P, createEntryService: R }] = await Promise.all([import("./bootstrap1191-wuWKpHdY.js"), import("./mount-TFrhEXQl.js")]);
       if (!n()) return t;
       const m = await O(
         async () => ({ host: await v(e), document: e }),
@@ -87,7 +87,7 @@ function E(e = document, r = window, s = r.location?.search ?? "") {
       o.push(() => g.destroy());
       const b = R(g, async () => {
         if (!n()) throw Error("stale");
-        const { createShadowPanelHost: i } = await import("./shadowHost-RYZ19MB7.js");
+        const { createShadowPanelHost: i } = await import("./shadowHost-DMX_CTJ5.js");
         if (!n()) throw Error("stale");
         return i(g, r, e);
       });

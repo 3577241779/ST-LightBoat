@@ -26,6 +26,7 @@ import { HideAdvisor } from '../engines/context/hideAdvisor';
 import { Navigator } from '../engines/context/chatNavigator';
 import { Typography, browserDecoder, type Decode } from '../engines/typography/bodyTypography';
 import { openFontDb, type OpenFonts } from '../engines/typography/fontStore';
+import { StorageCleaner } from '../engines/cleaner/storageCleaner';
 import { Inspector, browserStorage, type StorageAccess } from '../engines/cleaner/lsInspector';
 import { forced, recovery } from '../kernel/safeMode';
 import { defaults, validNumber } from '../kernel/config';
@@ -188,7 +189,15 @@ export function createController(options: ControllerOptions = {}): LightBoatCont
   const performance = performanceService(host, owner, nextPreferences, hub, arbiter, check, publish);
   let ready = false,
     styleVersion = 0;
-  const inspector = new Inspector(options.storage ?? browserStorage(), publish);
+  const access = options.storage ?? browserStorage();
+  const inspector = new Inspector(access, publish);
+  const cleaner = new StorageCleaner(
+    host.doc,
+    access,
+    inspector,
+    () => (check() ? accountKey(account) : null),
+    publish,
+  );
   const typography = new Typography(
     () => host.account(),
     options.decodeFont ?? browserDecoder(host.doc),
@@ -229,6 +238,7 @@ export function createController(options: ControllerOptions = {}): LightBoatCont
     (id, v) => advisor.blocked(id, v),
     publish,
     (id) => !!dom.node(id),
+    () => advisor.archive.writable,
   );
   function refreshSnapshot(reconcile = true, requestedPage?: number, flagChanged = false) {
     if (!ready || !check()) return;
@@ -253,7 +263,9 @@ export function createController(options: ControllerOptions = {}): LightBoatCont
     }
     if (
       advisor.downgrade(v) ||
-      (state.mode === 'normal' && state.context.commandStatus.status !== v.command.status)
+      (state.mode === 'normal' &&
+        (state.context.commandStatus.status !== v.command.status ||
+          state.context.unhideCommandStatus.status !== v.unhide.status))
     ) {
       if (!nav.state.busy) nav.refreshPermissions(v);
       else publish();
@@ -272,6 +284,9 @@ export function createController(options: ControllerOptions = {}): LightBoatCont
       fluidity: { ...fluid, hostTruncation: host.truncation(), perf: performance.snapshot() },
       context: {
         session: view.session,
+        archive: advisor.archive.state(view),
+        unhideCommandStatus: view.unhide,
+        unhidePreview: advisor.restore,
         keepRecentInput: advisor.raw,
         validKeepRecentN: advisor.n,
         commandStatus: view.command,
@@ -281,7 +296,7 @@ export function createController(options: ControllerOptions = {}): LightBoatCont
         navigator: nav.state,
       },
       typography: { ...typography.state, appliedParagraphCount: applied, skippedMessageCount: skipped },
-      cleaner: inspector.state,
+      cleaner: { ...inspector.state, ...cleaner.state },
     });
   }
   const stale = () => fail('runtime', 'stale_expired');
@@ -290,8 +305,11 @@ export function createController(options: ControllerOptions = {}): LightBoatCont
     if (!check()) return stale();
     const next = { ...prefs(), ...patch };
     const old = prefs();
-    if (!(preferences.status === 'known_writable' && preferences.pageOnlyFallback) &&
-        (Object.keys(patch) as (keyof LightBoatPreferences)[]).every((k) => old[k] === next[k])) return done;
+    if (
+      !(preferences.status === 'known_writable' && preferences.pageOnlyFallback) &&
+      (Object.keys(patch) as (keyof LightBoatPreferences)[]).every((k) => old[k] === next[k])
+    )
+      return done;
     const s = ++saveSerial;
     preferences = {
       status: 'known_writable',
@@ -395,6 +413,58 @@ export function createController(options: ControllerOptions = {}): LightBoatCont
         return fail('context', 'stale_expired');
       return advisor.open(input.originalIndex);
     },
+    async togglePinMessage(input) {
+      refreshSnapshot(false);
+      if (!check()) return stale();
+      const v = host.view();
+      if (
+        !input ||
+        v.session.kind !== 'single' ||
+        v.session.loadEpoch !== input.chatLoadEpoch ||
+        !nav.resolve(input.rowToken, input.originalIndex, v)
+      )
+        return stale();
+      return advisor.archive.pin(input.originalIndex, v);
+    },
+    async clearChatPins(scope) {
+      return check() ? advisor.archive.clear(scope) : stale();
+    },
+    async setArchiveDefaults(input) {
+      return check() ? advisor.archive.defaults(input) : stale();
+    },
+    async setChatArchive(input) {
+      return check() ? advisor.archive.configure(input) : stale();
+    },
+    openBatchUnhidePreview(scope) {
+      refreshSnapshot(false);
+      if (!check() || !scope || advisor.archive.state(host.view()).scope !== scope) return stale();
+      return advisor.openRestore();
+    },
+    requestSingleUnhidePreview(input) {
+      refreshSnapshot(false);
+      if (!check()) return stale();
+      const v = host.view();
+      if (
+        !input ||
+        v.session.kind !== 'single' ||
+        v.session.loadEpoch !== input.chatLoadEpoch ||
+        !nav.resolve(input.rowToken, input.originalIndex, v)
+      )
+        return stale();
+      return advisor.openRestore(input.originalIndex);
+    },
+    cancelUnhidePreview(rev) {
+      if (check() && advisor.restore.status !== 'idle' && advisor.restore.previewRevision === rev) {
+        advisor.invalidate();
+        publish();
+      }
+    },
+    async confirmUnhide(input) {
+      refreshSnapshot(false);
+      if (!check()) return stale();
+      const result = await advisor.submit(input, 'unhide');
+      return check() ? result : stale();
+    },
     toggleBatchExcludeIndex(input) {
       refreshSnapshot(false);
       return check() ? advisor.exclude(input.previewRevision, input.originalIndex) : stale();
@@ -466,6 +536,21 @@ export function createController(options: ControllerOptions = {}): LightBoatCont
       if (result.ok && check() && prefs().selectedFontId === id) return change({ selectedFontId: null });
       return result;
     },
+    async inspectDomain(domain) {
+      return check() ? cleaner.inspectDomain(domain) : stale();
+    },
+    async measureBucket(name) {
+      return check() ? cleaner.measureBucket(name) : stale();
+    },
+    async previewCleanup(input) {
+      return check() ? cleaner.previewCleanup(input) : stale();
+    },
+    async confirmCleanup(token, conflict) {
+      return check() ? cleaner.confirmCleanup(token, conflict) : stale();
+    },
+    cancelCleanup(token) {
+      if (check()) cleaner.cancelCleanup(token);
+    },
     async rescanStorageCheckup() {
       return check() ? inspector.scan() : stale();
     },
@@ -480,6 +565,7 @@ export function createController(options: ControllerOptions = {}): LightBoatCont
     () => arbiter.destroy(),
     () => advisor.destroy(),
     () => nav.destroy(),
+    () => cleaner.destroy(),
     () => inspector.destroy(),
     () => typography.destroy(),
     () => dom.destroy(),
@@ -496,11 +582,13 @@ export function createController(options: ControllerOptions = {}): LightBoatCont
   ready = true;
   publish();
   cleanup.push(
-    host.observe((event) => {
+    host.observe((event, key, args) => {
       if (!check()) return;
+      advisor.archive.event(event, key, args);
       if (event === 'session' || event === 'loaded' || event === 'account') performance.onSession();
       else if (event !== 'layout') performance.refreshRendering();
       if (event === 'layout') {
+        if (key === 'CHARACTER_MESSAGE_RENDERED' || channel.autoFuse) publish();
         nav.refreshMounted();
         dom.schedule();
         return;

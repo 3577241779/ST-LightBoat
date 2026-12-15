@@ -8,7 +8,7 @@ import type {
 } from '../../types/contract';
 import { LIGHTBOAT_LIMITS as L } from '../../types/contract';
 import type { DataView } from '../../adapters/stHost';
-import { inspectMessage, sameSession, sameStamp, snippet, stamp } from './messages';
+import { restorable, inspectMessage, sameSession, sameStamp, snippet, stamp } from './messages';
 
 let querySerial = 0;
 export class Navigator {
@@ -33,6 +33,7 @@ export class Navigator {
     private block: (i: number, v: DataView) => SingleHideBlockedReason | null,
     private notify: () => void,
     private mounted: (id: number) => boolean,
+    private canPin: () => boolean,
   ) {}
   resolve(token: MessageRowToken, id: number, v: DataView) {
     const row = this.rows.get(token),
@@ -55,6 +56,8 @@ export class Navigator {
   private permission(id: number, v: DataView) {
     const reason = this.block(id, v);
     return {
+      pinned: reason === 'pinned',
+      canPin: this.canPin() && v.idle && id > 0 && reason !== 'ineligible' && reason !== 'submission_busy',
       canRequestSingleHide:
         !reason ||
         reason === 'command_unavailable' ||
@@ -162,7 +165,11 @@ export class Navigator {
           ...this.permission(id, v),
         });
       } else if (!this.state.query.trim() || /^\d+$/.test(this.state.query.trim())) {
+        const restoreRowToken =
+          v.session.kind === 'single' && restorable(v.messages, id) ? (Symbol() as MessageRowToken) : null;
+        if (restoreRowToken) this.rows.set(restoreRowToken, { id, data: stamp(m), view: v });
         items.push({
+          ...(restoreRowToken ? { restoreRowToken } : {}),
           kind: 'non_eligible_or_hidden',
           originalIndex: id,
           statusLabel: hidden ? '隐藏或系统' : '特殊或未知',

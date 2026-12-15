@@ -26,6 +26,7 @@ const a = {
   group_readonly: "群聊仅支持查找与定位",
   in_keep_set: "位于最近 N 条保留区内",
   invalid_n: "请先输入有效的正整数 N",
+  pinned: "已钉选保护",
   excluded_in_batch: "已在本次预览中排除",
   command_unverified: "原生 /hide 尚未核验，仅可预览",
   command_unavailable: "未检测到原生 /hide 命令",
@@ -48,19 +49,22 @@ const a = {
   file_missing: "文件缺失",
   load_failed: "加载失败"
 };
+function p(e) {
+  return a[e];
+}
 function t(e) {
   return e ? a[e.code] : "";
 }
-function p(e) {
+function T(e) {
   return e ? o[e] : "";
 }
-function T(e) {
+function h(e) {
   return i[e];
 }
-function h(e) {
+function E(e) {
   return s[e];
 }
-function E(e) {
+function b(e) {
   if (!Number.isFinite(e) || e < 0) return "—";
   if (e < 1024) return `${Math.round(e)} B`;
   const n = e / 1024;
@@ -68,13 +72,13 @@ function E(e) {
   const r = n / 1024;
   return r < 1024 ? `${r.toFixed(2)} MiB` : `${(r / 1024).toFixed(2)} GiB`;
 }
-function b(e) {
+function w(e) {
   return e.status === "paginated" ? `${e.count} 条` : e.status === "unlimited_zero" ? "不按条数分页（值为 0）" : "不可用";
 }
-function w(e) {
+function v(e) {
   return e.status === "single_user_verified" ? "单账户模式（已核验）" : e.status === "multi_user_verified" ? "多账户模式（已核验当前账户）" : e.reason === "unverified_default_fallback" ? "多账户身份加载失败（拒绝采信回退默认账户），本地字体库已安全锁定" : e.reason === "multi_user_load_failed" ? "多账户身份未就绪，本地字体库已安全锁定" : "宿主账户状态不可用，本地字体库已安全锁定";
 }
-function v(e) {
+function R(e) {
   switch (e) {
     case "loaded_from_host":
       return {
@@ -96,10 +100,10 @@ function v(e) {
       };
   }
 }
-function R(e) {
+function k(e) {
   return e.status === "known_writable" ? e.pageOnlyFallback ? "偏好写入宿主设置失败，当前改动仅本页临时生效。" : null : e.status === "unknown_version_readonly" ? `检测到未知配置版本（${e.detectedVersion ?? "未知"}），已切换只读，不会覆盖原配置。` : t(e.error);
 }
-function k(e) {
+function O(e) {
   switch (e.stage) {
     case "submitted":
       return {
@@ -199,47 +203,48 @@ const u = {
   background: "页面切入后台或失焦，已安全退让",
   media_failed: "静态媒体校验未通过，保持原图不释放"
 };
-function O(e) {
+function S(e) {
   return u[e];
 }
-function S(e) {
+function x(e) {
   return d[e];
 }
-function x(e) {
+function N(e) {
   return _[e];
 }
-function N(e) {
+function A(e) {
   return c[e];
 }
-function A(e) {
+function M(e) {
   return l[e];
 }
-function M(e) {
+function X(e) {
   return f[e];
 }
-function X(e) {
+function y(e) {
   return m[e];
 }
-function y(e) {
+function $(e) {
   return g[e];
 }
 export {
-  v as a,
-  O as b,
-  x as c,
-  N as d,
-  A as e,
+  R as a,
+  S as b,
+  N as c,
+  A as d,
+  M as e,
   t as f,
-  y as g,
-  M as h,
-  b as i,
-  X as j,
-  S as k,
-  k as l,
+  $ as g,
+  X as h,
+  w as i,
+  y as j,
+  x as k,
+  O as l,
   p as m,
-  h as n,
+  T as n,
   E as o,
-  w as p,
-  T as q,
-  R as r
+  b as p,
+  v as q,
+  h as r,
+  k as s
 };

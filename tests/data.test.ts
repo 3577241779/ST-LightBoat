@@ -170,7 +170,7 @@ describe('08 只读体检', () => {
     expect(JSON.stringify([state(c), result, spy.mock.calls])).not.toContain('SECRET_RAW');
     c.destroy();
   });
-  it('估值独立、按键名筛选，无 Storage 写动作或原文流入快照', async () => {
+  it('估值独立、按键名筛选，原扫描不写 Storage，快照无原文', async () => {
     const f = fixture(),
       get = vi.fn(() => 'PRIVATE_RAW');
     const c = f.create({

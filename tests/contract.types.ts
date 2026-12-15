@@ -86,3 +86,19 @@ actions.setThemeMode('url(unknown)');
 actions.applyHostTruncation('10');
 // @ts-expect-error 入口本身不含任何隐藏授权
 entry.confirmHide(old);
+
+declare const archiveToken: import('../src/types/contract').ChatScopeToken;
+declare const vaultToken: import('../src/types/contract').CleanupToken;
+// @ts-expect-error 自动设置不得默认授权
+actions.setChatArchive({ mode: 'auto_step', scope: archiveToken, keep: 8, threshold: 2 });
+// @ts-expect-error 删除请求必须绑定真实扫描代次
+actions.previewCleanup({ kind: 'recycle', keys: ['a'] });
+// @ts-expect-error 不同用途的确认票不可混用
+actions.confirmUnhide({ confirmationToken: vaultToken, previewRevision: old.previewRevision });
+// @ts-expect-error 不接受裸键提交
+actions.confirmCleanup('log');
+// @ts-expect-error 未授权 IndexedDB 删库
+actions.previewCleanup({ kind: 'delete_db', name: 'st_lightboat_fonts' });
+declare const metaRow: import('../src/types/contract').VaultMeta;
+// @ts-expect-error 禁止在公开回收站元数据夹带原文
+const leakedVault: typeof metaRow = { ...metaRow, rawValue: 'raw' };

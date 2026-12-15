@@ -354,7 +354,9 @@ export function mountNativeDrawerEntry(options: DrawerEntryOptions): DrawerEntry
 
     if (st.mode === 'normal') {
       const p = st.fluidity.perf;
-      nextSummary = `v${LIGHTBOAT_META.version} · 性能档位：${presetLabel(p.preferences.perfPreset)} · 流畅性能 / 藏楼 / 字体 / 存储体检`;
+      const remind = latestSummary?.archiveReminderCount ?? st.context.archive.reminderCount;
+      const remindPart = remind > 0 ? ` · 可归档 ${remind} 条` : '';
+      nextSummary = `v${LIGHTBOAT_META.version} · 性能档位：${presetLabel(p.preferences.perfPreset)}${remindPart} · 流畅性能 / 藏楼 / 字体 / 存储清理`;
       nextSafeText = '安全直通';
       nextSafeDisabled = false;
     } else if (st.mode === 'persisted_safe') {

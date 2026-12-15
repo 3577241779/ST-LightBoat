@@ -707,7 +707,11 @@ function auditFile(filePath: string, code: string): string[] {
 
   if (
     (filePath.includes('/cleaner/') || filePath.endsWith('CleanerTab.tsx')) &&
-    /\b(setItem|removeItem|deleteDatabase)\s*\(/.test(source)
+    /\b(setItem|removeItem|deleteDatabase)\s*\(/.test(
+      filePath.endsWith('/engines/cleaner/storageCleaner.ts')
+        ? source.replace(/localStorage\.(?:removeItem\(key\)|setItem\(key,\s*entry\.rawValue\))/g, '')
+        : source,
+    )
   ) {
     failures.push('cleaner write API');
   }
@@ -1166,6 +1170,68 @@ const cases: readonly [string, string, string][] = [
     earlyExit.replace('ctx:HostContext', 'ctx:Window'),
   ],
   ['LIFETIME:settings-live', 'adapters/st/preflight.ts', earlyExit.replace('!current()', '!old()')],
+  ['DATA/WRITES:storage', 'engines/cleaner/storageCleaner.ts', 'localStorage.clear()'],
+  [
+    'DATA/WRITES:storage',
+    'engines/cleaner/storageCleaner.ts',
+    'function removeVerified(key:string){ localStorage.removeItem(key) }',
+  ],
+  [
+    'DATA/WRITES:storage',
+    'engines/cleaner/storageCleaner.ts',
+    'function restoreVerified(s:Storage){s.setItem("a","b")}',
+  ],
+  [
+    'DATA/WRITES:storage',
+    'engines/cleaner/storageCleaner.ts',
+    'function restoreVerified(){const write=localStorage.setItem.bind(localStorage)}',
+  ],
+  ['DATA/WRITES:storage', 'engines/cleaner/storageCleaner.ts', 'indexedDB.deleteDatabase("x")'],
+  ['DATA/WRITES:storage', 'engines/cleaner/safeVault.ts', 'function run(){indexedDB.open("other",1)}'],
+  ['DATA/WRITES:storage', 'engines/cleaner/safeVault.ts', 'localStorage.removeItem("x")'],
+  ['DATA/WRITES:storage', wrongPath, 'indexedDB.open("st_lightboat_safevault",1)'],
+  ['DATA/WRITES:db', 'engines/cleaner/safeVault.ts', 'function purge(store:IDBObjectStore){store.clear()}'],
+  [
+    'DATA/WRITES:db',
+    'engines/cleaner/storageCleaner.ts',
+    'function sampleDatabase(db:IDBDatabase){db.transaction(names,"readwrite")}',
+  ],
+  ['DATA/WRITES:db', wrongPath, 'function write(s:IDBObjectStore){s.put({})}'],
+  [
+    'DATA/WRITES:bucket',
+    'engines/cleaner/storageCleaner.ts',
+    'function deleteMeasuredBucket(name:string){caches.delete(name)}',
+  ],
+  [
+    'DATA/WRITES:bucket',
+    'engines/cleaner/storageCleaner.ts',
+    'function deleteMeasuredBucket(b:CacheStorage){b.delete("x")}',
+  ],
+  ['DATA/WRITES:bucket', wrongPath, 'caches.delete("cache")'],
+  [
+    'DATA/WRITES:dispatch',
+    'adapters/stHost.ts',
+    'function dispatch(){const exec=ctx.executeSlashCommandsWithOptions; exec.call(ctx,raw)}',
+  ],
+  [
+    'DATA/WRITES:dispatch',
+    'adapters/stHost.ts',
+    'function nope(){const run=ctx.executeSlashCommandsWithOptions.bind(ctx);run(raw)}',
+  ],
+  [
+    'DATA/WRITES:db',
+    'engines/cleaner/safeVault.ts',
+    'function purge(store:IDBObjectStore){store.delete(e.id)}',
+  ],
+  ['DATA/WRITES:db', 'engines/cleaner/safeVault.ts', 'function append(store:IDBObjectStore){store.add(e)}'],
+  ['DATA/WRITES:unhide', wrongPath, "const cmd='/un'+'hide 1-3'"],
+  ['DATA/WRITES:unhide', wrongPath, 'run(`/unhide ${start}-${end}`)'],
+  ['DATA/WRITES:unhide', wrongPath, 'run("/unhide 1-3")'],
+  [
+    'DATA/WRITES:dispatch',
+    'adapters/stHost.ts',
+    'function dispatch(){const exec=ctx.executeSlashCommandsWithOptions; exec(raw)}',
+  ],
   ['DATA/WRITES:storage', wrongPath, "const v=localStorage.getItem('field');"],
   ['MUTATION:network', wrongPath, 'const call = fetch.bind(window);'],
   [

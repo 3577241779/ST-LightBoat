@@ -1,5 +1,5 @@
 import { r as q, b as ae, a as ce } from "./results-Dtife7gz.js";
-import { f as he } from "./createController-COJlYUoy.js";
+import { f as he } from "./createController-BcUhcGGH.js";
 function Z(t, e) {
   return !!e && t.stamp.documentEpoch === e.stamp.documentEpoch && t.stamp.accountEpoch === e.stamp.accountEpoch && t.stamp.loadEpoch === e.stamp.loadEpoch && t.stamp.configRev === e.stamp.configRev && t.stamp.moduleEpoch === e.stamp.moduleEpoch && t.messageHandle === e.messageHandle && t.sourceIndex === e.sourceIndex && t.swipeId === e.swipeId && t.contentRev === e.contentRev && t.nodeRev === e.nodeRev;
 }

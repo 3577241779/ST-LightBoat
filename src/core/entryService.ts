@@ -70,6 +70,7 @@ export function createEntryService(
         fn(
           Object.freeze({
             mode: s.mode,
+            archiveReminderCount: s.mode === 'normal' ? s.context.archive.reminderCount : 0,
             generation: s.instanceGeneration,
             preset: perf?.preferences.perfPreset ?? null,
             themeMode: perf?.preferences.themeMode ?? 'auto',

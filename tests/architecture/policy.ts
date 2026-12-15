@@ -189,6 +189,170 @@ function audit(sf: ts.SourceFile, file: string, checker: ts.TypeChecker) {
       return e.text;
     }
   }
+  // New authority is confined to direct, typed global calls. No aliases, .bind or arbitrary database names.
+  const cleaner = 'engines/cleaner/storageCleaner.ts';
+  const vault = 'engines/cleaner/safeVault.ts';
+  const fontDb = 'engines/typography/fontStore.ts';
+  const inside = (n: ts.Node, name: string) =>
+    !!ancestor(
+      n,
+      (p): p is ts.FunctionDeclaration | ts.MethodDeclaration =>
+        (ts.isFunctionDeclaration(p) || ts.isMethodDeclaration(p)) && p.name?.getText() === name,
+    );
+  function globalName(n: ts.Node, id: string, expected: string) {
+    return (
+      ts.isIdentifier(n) &&
+      n.text === id &&
+      type(n) === expected &&
+      !!declared(n)?.getSourceFile().isDeclarationFile
+    );
+  }
+  function allowStorage(n: ts.Node, name: string) {
+    if (file !== cleaner && file !== vault) return false;
+    const member = n.parent;
+    if (
+      file === cleaner &&
+      name === 'localStorage' &&
+      globalName(n, name, 'Storage') &&
+      ts.isBinaryExpression(member) &&
+      normalized(member) === 'this.access.storage()!==localStorage'
+    )
+      return true;
+    if (
+      !ts.isPropertyAccessExpression(member) ||
+      member.expression !== n ||
+      !ts.isCallExpression(member.parent) ||
+      member.parent.expression !== member
+    )
+      return false;
+    const call = member.parent,
+      shape = normalized(call);
+    if (name === 'indexedDB' && globalName(n, name, 'IDBFactory')) {
+      if (file === vault) return inside(n, 'run') && shape === "indexedDB.open('st_lightboat_safevault',1)";
+      return (
+        (inside(n, 'databaseList') && shape === 'indexedDB.databases()') ||
+        (inside(n, 'sampleDatabase') &&
+          shape === 'indexedDB.open(name)' &&
+          normalized(ancestor(n, ts.isFunctionDeclaration))?.includes('if(databasesProtected(name))') ===
+            true)
+      );
+    }
+    if (file !== cleaner) return false;
+    if (name === 'caches' && globalName(n, name, 'CacheStorage'))
+      return (
+        (inside(n, 'inspectDomain') && shape === 'caches.keys()') ||
+        (inside(n, 'measure') && (shape === 'caches.has(name)' || shape === 'caches.open(name)')) ||
+        (inside(n, 'deleteMeasuredBucket') && shape === 'caches.delete(name)')
+      );
+    return (
+      name === 'localStorage' &&
+      globalName(n, name, 'Storage') &&
+      ['getItem', 'removeItem', 'setItem'].includes(member.name.text)
+    );
+  }
+  function allowLocalWrite(n: ts.Node, name: string, receiver?: ts.Expression) {
+    if (
+      file !== cleaner ||
+      !receiver ||
+      !globalName(receiver, 'localStorage', 'Storage') ||
+      !ts.isCallExpression(n.parent) ||
+      n.parent.expression !== n
+    )
+      return false;
+    const g = guardsBefore(n);
+    if (!g.includes('!current()') || !g.includes('protectedKey(key)')) return false;
+    return name === 'removeItem'
+      ? nameOf(callable(n)) === 'removeVerified' &&
+          normalized(n.parent) === 'localStorage.removeItem(key)' &&
+          g.includes('!verifiedBackups.delete(entry)') &&
+          g.includes('localStorage.getItem(key)!==entry.rawValue')
+      : name === 'setItem' &&
+          nameOf(callable(n)) === 'restoreVerified' &&
+          normalized(n.parent) === 'localStorage.setItem(key,entry.rawValue)' &&
+          g.includes('!verifiedRestores.delete(entry)') &&
+          g.includes('localStorage.getItem(key)!==prior');
+  }
+  function checkStores(n: ts.Node, name: string, receiver: ts.Expression) {
+    if (
+      ![
+        'clear',
+        'add',
+        'addAll',
+        'delete',
+        'put',
+        'update',
+        'transaction',
+        'createObjectStore',
+        'deleteObjectStore',
+        'open',
+      ].includes(name)
+    )
+      return;
+    const r = type(receiver);
+    const call = ts.isCallExpression(n.parent) && n.parent.expression === n ? normalized(n.parent) : '';
+    if (r === 'CacheStorage' && name === 'delete') {
+      const g = guardsBefore(n);
+      if (
+        file !== cleaner ||
+        !globalName(receiver, 'caches', r) ||
+        call !== 'caches.delete(name)' ||
+        nameOf(callable(n)) !== 'deleteMeasuredBucket' ||
+        !g.includes('!current()') ||
+        !g.includes('checked.mark!==mark') ||
+        !g.includes('checked.summary.unknownCount')
+      )
+        fail('DATA/WRITES:bucket', n);
+    }
+    if (r === 'Cache' && ['put', 'add', 'addAll', 'delete'].includes(name)) fail('DATA/WRITES:bucket', n);
+    if (file === fontDb) return;
+    if (r === 'IDBFactory' && name === 'open' && !allowStorage(receiver, 'indexedDB'))
+      fail('DATA/WRITES:db', n);
+    if (
+      r === 'IDBDatabase' &&
+      !(file === cleaner && inside(n, 'sampleDatabase') && call === "db.transaction(names,'readonly')") &&
+      !(
+        file === vault &&
+        inside(n, 'run') &&
+        (call === 'db.transaction(storeName,mode)' ||
+          call === "req.result.createObjectStore(storeName,{keyPath:'id'})")
+      )
+    )
+      fail('DATA/WRITES:db', n);
+    if (
+      (r === 'IDBObjectStore' || r === 'IDBCursor' || r === 'IDBCursorWithValue') &&
+      ['add', 'delete', 'put', 'clear', 'update'].includes(name) &&
+      !(
+        file === vault &&
+        ((inside(n, 'append') && call === 'store.add(e)' && guardsBefore(n).includes('!valid(e,scope)')) ||
+          (inside(n, 'purge') &&
+            call === 'store.delete(e.id)' &&
+            ts.isIfStatement(n.parent.parent.parent) &&
+            normalized(n.parent.parent.parent.expression) ===
+              '!current()||!valid(req.result,scope)||!sameEntry(e,req.result)' &&
+            n.parent.parent.parent.elseStatement === n.parent.parent))
+      )
+    )
+      fail('DATA/WRITES:db', n);
+  }
+  function checkExecutor(n: ts.Node) {
+    if (file !== native) {
+      fail('DATA/WRITES:host', n);
+      return;
+    }
+    // Module evidence and identity comparisons are read-only. Only dispatch can capture exec.
+    const container = n.parent;
+    const evidence =
+      (inside(n, 'verifyCommand') || inside(n, 'inspect')) &&
+      (ts.isBinaryExpression(container) ||
+        ts.isTypeOfExpression(container) ||
+        (ts.isVariableDeclaration(container) && container.name.getText() === 'execute'));
+    const dispatch =
+      inside(n, 'dispatch') &&
+      ts.isVariableDeclaration(container) &&
+      container.name.getText() === 'exec' &&
+      normalized(n) === 'ctx.executeSlashCommandsWithOptions';
+    if (!evidence && !dispatch) fail('DATA/WRITES:dispatch', n);
+  }
   function checkRead(n: ts.Node, name?: string, receiver?: ts.Expression) {
     if (name === undefined) {
       if (receiver) {
@@ -203,6 +367,7 @@ function audit(sf: ts.SourceFile, file: string, checker: ts.TypeChecker) {
       }
       return;
     }
+    if (receiver) checkStores(n, name, receiver);
     if (['fetch', 'XMLHttpRequest', 'FetchPipeline'].includes(name)) fail('MUTATION:network', n);
     if (
       ['constructor', 'prototype', '__proto__', 'fn'].includes(name) &&
@@ -212,7 +377,7 @@ function audit(sf: ts.SourceFile, file: string, checker: ts.TypeChecker) {
       fail('MUTATION:shared', n);
     if (restricted.has(name) && (name === '_data' || ![native, bootstrap, preflight, stream].includes(file)))
       fail('BOUNDARY:host', n);
-    if (name === 'executeSlashCommandsWithOptions' && file !== native) fail('DATA/WRITES:host', n);
+    if (name === 'executeSlashCommandsWithOptions') checkExecutor(n);
     if (name === 'saveSettingsDebounced' && ![preflight, native].includes(file))
       fail('DATA/WRITES:settings', n);
     if (name === 'saveChat' || name === 'saveChatConditional') fail('DATA/WRITES:save', n);
@@ -220,14 +385,15 @@ function audit(sf: ts.SourceFile, file: string, checker: ts.TypeChecker) {
     if (['eval', 'Function', 'alert', 'confirm', 'prompt'].includes(name)) fail('MUTATION:global', n);
     if (
       storage.has(name) &&
+      !allowStorage(n, name) &&
       !(file === inspector && name === 'localStorage') &&
       !(file === 'engines/typography/fontStore.ts' && name === 'indexedDB')
     )
       fail('DATA/WRITES:storage', n);
     if (
-      ['setItem', 'removeItem', 'deleteDatabase'].includes(name) ||
+      (['setItem', 'removeItem', 'deleteDatabase'].includes(name) && !allowLocalWrite(n, name, receiver)) ||
       (name === 'clear' &&
-        (cleaned || ui || (receiver && type(receiver) === 'Storage')) &&
+        (cleaned || file === cleaner || file === vault || ui || (receiver && type(receiver) === 'Storage')) &&
         !(receiver && ['Set', 'Map'].includes(type(receiver))))
     )
       fail('DATA/WRITES:storage', n);
@@ -637,6 +803,25 @@ function audit(sf: ts.SourceFile, file: string, checker: ts.TypeChecker) {
     }
     const receiver = isMember(expr) ? expr.expression : undefined;
     const [a, b, c] = args;
+    if (
+      isMember(expr) &&
+      ['bind', 'call', 'apply'].includes(methodName ?? '') &&
+      method(expr.expression) === 'executeSlashCommandsWithOptions'
+    )
+      fail('DATA/WRITES:dispatch', n);
+    if (methodName === 'executeSlashCommandsWithOptions') {
+      const guards = guardsBefore(n);
+      if (
+        file !== native ||
+        nameOf(callable(n)) !== 'dispatch' ||
+        n.expression.getText() !== 'exec' ||
+        normalized(a) !== "(command==='hide'?'/hide':'/unhide')+start+'-'+end" ||
+        !guards.includes('!consumePermit(permit,this)') ||
+        !guards.includes('!permit.validAtDispatch(this.view())') ||
+        !guards.includes("this.inspect(ctx,command).status!=='verified_native'")
+      )
+        fail('DATA/WRITES:dispatch', n);
+    }
     if (!methodName) return;
     if (
       receiver &&
@@ -895,6 +1080,24 @@ function audit(sf: ts.SourceFile, file: string, checker: ts.TypeChecker) {
         fail('OBSERVE:file', n);
       else checkRead(n, n.text);
     }
+    if (
+      (ts.isStringLiteralLike(n) || ts.isTemplateHead(n)) &&
+      /^\s*\/unhide\b/i.test(n.text) &&
+      !(
+        file === native &&
+        nameOf(callable(n)) === 'dispatch' &&
+        ts.isConditionalExpression(n.parent) &&
+        n.parent.whenFalse === n &&
+        n.text === '/unhide '
+      )
+    )
+      fail('DATA/WRITES:unhide', n);
+    if (
+      ts.isBinaryExpression(n) &&
+      n.operatorToken.kind === ts.SyntaxKind.PlusToken &&
+      /^\s*\/unhide\b/i.test(key(n) ?? '')
+    )
+      fail('DATA/WRITES:unhide', n);
     if (ts.isStringLiteralLike(n) && ['modulepreload', 'preload', 'prefetch'].includes(n.text))
       fail('BOOT:preload', n);
     if (

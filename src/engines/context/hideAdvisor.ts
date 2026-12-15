@@ -10,11 +10,14 @@ import type {
   HideConfirmationToken,
   SingleHideBlockedReason,
   SingleHideRange,
+  UnhidePreview,
+  UnhideToken,
   LightBoatBusinessActions as Actions,
 } from '../../types/contract';
 import { LIGHTBOAT_LIMITS as L, LIGHTBOAT_META as M } from '../../types/contract';
 import { error, fail } from '../../kernel/results';
-import { classify, eligible, sameSession, sameStamp, snippet, stamp } from './messages';
+import { Archive } from './archive';
+import { restorable, classify, eligible, sameSession, sameStamp, snippet, stamp } from './messages';
 
 function readonlyCode(v: DataView) {
   switch (v.command.status) {
@@ -28,7 +31,12 @@ function readonlyCode(v: DataView) {
       return 'busy';
   }
 }
-export function plan(v: DataView, n: number | null, excluded: ReadonlySet<number>) {
+export function plan(
+  v: DataView,
+  n: number | null,
+  excluded: ReadonlySet<number>,
+  pins: ReadonlySet<number> = new Set(),
+) {
   const older = new Set<number>(),
     first: number[] = [];
   let stats: HideEligibilityStats | null = null;
@@ -37,6 +45,7 @@ export function plan(v: DataView, n: number | null, excluded: ReadonlySet<number
     for (let i = 1; i < v.messages.length; i++) if (eligible(v.messages, i)) ids.push(i);
     const total = Math.max(0, ids.length - n);
     for (const i of ids.slice(0, total)) {
+      if (pins.has(i)) continue;
       older.add(i);
       if (!excluded.has(i) && (!first.length || first.at(-1) === i - 1)) first.push(i);
     }
@@ -44,10 +53,10 @@ export function plan(v: DataView, n: number | null, excluded: ReadonlySet<number
     stats = {
       eligibleCountM: ids.length,
       keepRecentN: n,
-      olderTotalCount: total,
+      olderTotalCount: older.size,
       excludedCount: count,
       firstSegmentCountC: first.length,
-      unshownOlderCount: total - count - first.length,
+      unshownOlderCount: older.size - count - first.length,
       indexZeroPresent: v.messages.length > 0,
     };
   }
@@ -56,6 +65,7 @@ export function plan(v: DataView, n: number | null, excluded: ReadonlySet<number
 // 适配器只接受本模块签发的一次性目标。仅凭结构相同的对象不能越过最后一道检查。
 const permits = new WeakSet<DispatchPermit>();
 export interface DispatchPermit {
+  readonly command: 'hide' | 'unhide';
   readonly host: StHost;
   readonly validAtDispatch: (view: DataView) => boolean;
   readonly view: DataView;
@@ -76,6 +86,10 @@ const notInvoked = (
 const result = (data: HideSubmissionOutcome) => ({ ok: true as const, data });
 
 export class HideAdvisor {
+  readonly archive: Archive;
+  restore: UnhidePreview = { status: 'idle' };
+  private stamps: unknown[][] = [];
+  private automatic = false;
   private intent: Intent | null = null;
   private excluded = new Set<number>();
   private last: Extract<HideSubmissionState, { status: 'idle' }>['lastOutcome'] = null;
@@ -85,19 +99,33 @@ export class HideAdvisor {
   private classes: ReturnType<typeof classify>[] = [];
   fresh(v: DataView) {
     if (
+      !this.archive.current(v) ||
       !sameSession(this.snapshot, v) ||
       (v.session.kind !== 'none' && this.snapshot.messages !== v.messages) ||
       this.classes.length !== v.messages.length
     )
       return false;
     if (this.intent) return this.current(this.intent, v);
-    return this.classes.every((flag, i) => flag === classify(v.messages, i));
+    return (
+      this.classes.every((flag, i) => flag === classify(v.messages, i)) &&
+      (!this.stamps.length || this.stamps.every((prev, i) => sameStamp(prev, stamp(v.messages[i]!))))
+    );
   }
   downgrade(v: DataView) {
+    if (this.restore.status === 'ready' && (!v.idle || v.unhide.status !== 'verified_native')) {
+      const { confirmationToken: _, ...rest } = this.restore;
+      this.restore = {
+        ...rest,
+        status: 'readonly',
+        previewRevision: ++previewSerial as PreviewRevision,
+        error: error('context', readonlyCode({ ...v, command: v.unhide })),
+      };
+      return true;
+    }
     const p = this.preview;
     if (
       (p.status !== 'ready_single' && p.status !== 'ready_batch') ||
-      (v.command.status === 'verified_native' && v.idle)
+      (v.command.status === 'verified_native' && v.idle && this.archive.writable)
     )
       return false;
     this.preview = {
@@ -121,6 +149,18 @@ export class HideAdvisor {
     private owner: InstanceGeneration,
     private publish: () => void,
   ) {
+    this.archive = new Archive(
+      host,
+      channel,
+      (settingsChanged) => {
+        if (this.live) {
+          if (settingsChanged || !this.fresh(this.host.view())) this.invalidate();
+          this.publish();
+        }
+      },
+      () => this.autoStep(),
+      () => !!this.intent || this.automatic,
+    );
     this.invalidate();
   }
   get awaitingResume() {
@@ -139,9 +179,16 @@ export class HideAdvisor {
     this.intent = null;
     this.last = null;
     this.excluded.clear();
+    if (this.archive.sync(view)) {
+      this.n = this.archive.settings.keep;
+      this.raw = String(this.n);
+    }
+    this.restore = { status: 'idle' };
+    this.stamps =
+      this.archive.protected.size || this.archive.state(view).pinCount ? view.messages.map(stamp) : [];
     this.snapshot = view;
     this.classes = Array.from(view.messages, (_, i) => classify(view.messages, i));
-    this.data = plan(view, this.n, this.excluded);
+    this.data = plan(view, this.n, this.excluded, this.archive.protected);
     this.preview =
       view.session.kind === 'none'
         ? { status: 'no_chat' }
@@ -155,6 +202,7 @@ export class HideAdvisor {
   }
   input(value: string) {
     if (value === this.raw) return;
+    this.archive.cancel();
     this.raw = value;
     const n = Number(value);
     this.n = /^\d+$/.test(value) && Number.isSafeInteger(n) && n >= 1 && n <= L.maxKeepRecentN ? n : null;
@@ -163,6 +211,7 @@ export class HideAdvisor {
   }
   blocked(i: number, v = this.host.view()): SingleHideBlockedReason | null {
     if (v.session.kind === 'group') return 'group_readonly';
+    if (this.archive.protected.has(i)) return 'pinned';
     if (!this.n) return 'invalid_n';
     if (!eligible(v.messages, i)) return 'ineligible';
     if (!this.data.older.has(i)) return 'in_keep_set';
@@ -171,13 +220,15 @@ export class HideAdvisor {
     if (v.command.status === 'unverified') return 'command_unverified';
     if (v.command.status === 'unavailable') return 'command_unavailable';
     if (v.command.status === 'ownership_conflict') return 'command_ownership_conflict';
-    return v.idle ? null : 'host_not_idle';
+    return v.idle && this.archive.writable ? null : 'host_not_idle';
   }
   open(index?: number): ActionResult<PreviewRevision> {
     if (!this.live || this.channel.state.status !== 'idle') return fail('context', 'busy');
     const v = this.host.view(),
       s = v.session;
-    this.data = plan(v, this.n, this.excluded);
+    if (!this.automatic) this.archive.cancel();
+    if (!this.fresh(v) || this.restore.status !== 'idle') this.invalidate();
+    this.data = plan(v, this.n, this.excluded, this.archive.protected);
     const { first, older, stats } = this.data;
     const single = index !== undefined;
     if (
@@ -219,7 +270,7 @@ export class HideAdvisor {
     const targetRange = { start: indices[0]!, end: indices.at(-1)! };
     // 同一对象绑定多个楼号时，隐藏其中一楼可能连带保留集。
     const unique = new Set(v.messages).size === v.messages.length;
-    if (v.command.status !== 'verified_native' || !v.idle || !unique) {
+    if (v.command.status !== 'verified_native' || !v.idle || !unique || !this.archive.writable) {
       const code = unique ? readonlyCode(v) : 'ownership_conflict';
       this.preview = {
         status: 'readonly_preview',
@@ -271,14 +322,15 @@ export class HideAdvisor {
       excluded: new Set(this.excluded),
     };
     this.last = null;
-    this.publish();
+    if (!this.automatic) this.publish();
     return { ok: true, data: previewRevision };
   }
   private current(intent: Intent, v: DataView) {
     return (
+      this.archive.current(v) &&
       sameSession(intent.view, v) &&
       intent.view.messages === v.messages &&
-      intent.n === this.n &&
+      intent.n === (this.n ?? 0) &&
       intent.excluded.size === this.excluded.size &&
       [...this.excluded].every((i) => intent.excluded.has(i)) &&
       intent.stamps.length === v.messages.length &&
@@ -305,6 +357,7 @@ export class HideAdvisor {
     if (this.excluded.has(i)) this.excluded.delete(i);
     else if (this.intent.indices.includes(i)) this.excluded.add(i);
     else return fail('context', 'invalid_input');
+    this.intent = null; // 已校验旧快照，下一版排除集必须重新绑定。
     return this.open();
   }
   cancel(rev: PreviewRevision) {
@@ -313,19 +366,73 @@ export class HideAdvisor {
       this.publish();
     }
   }
-  async submit(input: Confirm): Promise<ActionResult<HideSubmissionOutcome>> {
+  private async autoStep(): Promise<ActionResult<HideSubmissionOutcome>> {
+    if (this.intent || this.automatic || !this.live) return fail('context', 'busy');
+    this.automatic = true;
+    try {
+      this.invalidate();
+      this.n = this.archive.settings.keep;
+      this.raw = String(this.n);
+      const open = this.open();
+      const p = this.preview;
+      if (!open.ok || p.status !== 'ready_batch') return fail('context', 'access_denied');
+      return await this.submit({
+        confirmationToken: p.confirmationToken,
+        previewRevision: p.previewRevision,
+      });
+    } finally {
+      this.automatic = false;
+    }
+  }
+  openRestore(index?: number): ActionResult<PreviewRevision> {
+    if (!this.live || this.channel.state.status !== 'idle') return fail('context', 'busy');
+    this.archive.cancel();
+    this.invalidate();
+    const v = this.host.view(),
+      s = v.session;
+    if (s.kind !== 'single') return fail('context', 'access_denied');
+    const indices: number[] = [];
+    for (let i = 1; i < v.messages.length; i++) {
+      if ((index === undefined || index === i) && restorable(v.messages, i)) indices.push(i);
+      else if (indices.length) break;
+    }
+    if (!indices.length) {
+      this.publish();
+      return fail('context', 'invalid_input');
+    }
+    const previewRevision = ++previewSerial as PreviewRevision;
+    const base = {
+      previewRevision,
+      mode: index === undefined ? ('batch' as const) : ('single' as const),
+      targetRange: { start: indices[0]!, end: indices.at(-1)! },
+      targetCount: indices.length,
+      chatFile: s.chatFile,
+      loadEpoch: s.loadEpoch,
+    };
+    this.restore =
+      v.idle && v.unhide.status === 'verified_native' && new Set(v.messages).size === v.messages.length
+        ? { ...base, status: 'ready', confirmationToken: Symbol() as UnhideToken }
+        : { ...base, status: 'readonly', error: error('context', readonlyCode({ ...v, command: v.unhide })) };
+    this.intent = { view: v, indices, stamps: v.messages.map(stamp), n: this.n ?? 0, excluded: new Set() };
+    this.publish();
+    return { ok: true, data: previewRevision };
+  }
+  async submit(
+    input: Confirm | Parameters<Actions['confirmUnhide']>[0],
+    command: 'hide' | 'unhide' = 'hide',
+  ): Promise<ActionResult<HideSubmissionOutcome>> {
     if (!input || typeof input !== 'object') return fail('context', 'invalid_input');
     const malformed = Reflect.ownKeys(input).some(
       (k) => k !== 'confirmationToken' && k !== 'previewRevision',
     );
     const token = input.confirmationToken,
       rev = input.previewRevision;
-    const p = this.preview,
+    const p = command === 'hide' ? this.preview : this.restore,
       intent = this.intent;
     if (
       !this.live ||
       !intent ||
-      (p.status !== 'ready_single' && p.status !== 'ready_batch') ||
+      (p.status !== 'ready_single' && p.status !== 'ready_batch' && p.status !== 'ready') ||
       token !== p.confirmationToken ||
       rev !== p.previewRevision
     )
@@ -338,7 +445,9 @@ export class HideAdvisor {
     const id = this.channel.claim(this.owner);
     if (!id) return result(notInvoked('busy'));
     this.intent = null;
-    this.preview = { status: 'expired', expiredRevision: rev, reason: 'confirmation_consumed' };
+    if (command === 'hide')
+      this.preview = { status: 'expired', expiredRevision: rev, reason: 'confirmation_consumed' };
+    this.restore = { status: 'idle' };
     this.last = null;
     const { start, end } = p.targetRange;
     let outcome: HideSubmissionOutcome = notInvoked('stale_expired');
@@ -347,20 +456,32 @@ export class HideAdvisor {
     try {
       // No observer, promise, or UI callback between the final comparison and dispatch.
       const v = this.host.view();
-      const fresh = plan(v, this.n, this.excluded);
+      const fresh = plan(v, this.n, this.excluded, this.archive.protected);
       const valid =
-        p.mode === 'batch'
-          ? fresh.first.length === p.targetCount && fresh.first.every((x, i) => x === start + i)
-          : fresh.older.has(start) && !this.excluded.has(start) && start === end && start === p.targetIndex;
-      if (v.command.status !== 'verified_native') outcome = notInvoked('command_ownership_conflict');
+        p.status === 'ready'
+          ? intent.indices.every((i, n) => i === start + n && restorable(v.messages, i))
+          : this.archive.writable &&
+            (p.mode === 'batch'
+              ? fresh.first.length === p.targetCount && fresh.first.every((x, i) => x === start + i)
+              : fresh.older.has(start) &&
+                !this.excluded.has(start) &&
+                start === end &&
+                start === p.targetIndex);
+      if ((command === 'hide' ? v.command : v.unhide).status !== 'verified_native')
+        outcome = notInvoked('command_ownership_conflict');
       else if (this.live && v.idle && this.current(intent, v) && valid && p.targetCount === end - start + 1) {
         const permit = Object.freeze({
+          command,
           host: this.host,
           view: v,
           id,
           start,
           end,
-          validAtDispatch: (now: DataView) => this.live && now.idle && this.current(intent, now),
+          validAtDispatch: (now: DataView) =>
+            this.live &&
+            now.idle &&
+            (command === 'unhide' || this.archive.writable) &&
+            this.current(intent, now),
         });
         permits.add(permit);
         const call = this.host.dispatch(permit);
@@ -368,7 +489,7 @@ export class HideAdvisor {
           invoked = true;
           const target =
             p.mode === 'single'
-              ? ({ mode: p.mode, targetRange: p.targetRange, targetCount: p.targetCount } as const)
+              ? ({ mode: p.mode, targetRange: p.targetRange as SingleHideRange, targetCount: 1 } as const)
               : ({ mode: p.mode, targetRange: p.targetRange, targetCount: p.targetCount } as const);
           this.channel.sent(id, target);
           completion = this.operation;
@@ -378,7 +499,10 @@ export class HideAdvisor {
               stage,
               executorInvoked: true,
               ...target,
-              message: '已提交原生 /hide，保存状态以宿主为准',
+              message:
+                command === 'hide'
+                  ? '已提交原生 /hide，保存状态以宿主为准'
+                  : '已提交原生 /unhide，保存状态以宿主为准',
             };
           else if (stage === 'parse_rejected' || stage === 'aborted' || stage === 'thrown') {
             outcome = {
@@ -415,7 +539,12 @@ export class HideAdvisor {
     }
     if (this.live && completion === this.operation && sameSession(intent.view, this.host.view())) {
       const fresh = this.host.view();
-      if (!invoked && fresh.command.status !== 'verified_native' && this.current(intent, fresh)) {
+      if (
+        p.status !== 'ready' &&
+        !invoked &&
+        fresh.command.status !== 'verified_native' &&
+        this.current(intent, fresh)
+      ) {
         this.preview = {
           status: 'readonly_preview',
           mode: p.mode,
@@ -433,6 +562,7 @@ export class HideAdvisor {
     return result(outcome);
   }
   destroy() {
+    this.archive.destroy();
     this.live = false;
     this.intent = null;
     this.excluded.clear();

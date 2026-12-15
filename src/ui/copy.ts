@@ -44,6 +44,7 @@ const BLOCKED_REASON_TEXT: Record<SingleHideBlockedReason, string> = {
   group_readonly: '群聊仅支持查找与定位',
   in_keep_set: '位于最近 N 条保留区内',
   invalid_n: '请先输入有效的正整数 N',
+  pinned: '已钉选保护',
   excluded_in_batch: '已在本次预览中排除',
   command_unverified: '原生 /hide 尚未核验，仅可预览',
   command_unavailable: '未检测到原生 /hide 命令',

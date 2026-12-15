@@ -1,3 +1,4 @@
+import { webcrypto } from 'node:crypto';
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { createShadowPanelHost } from '../src/ui/shadowHost';
 import { ENTRY_CARD_ID, mountLightBoatEntries, OWNER_ATTR, WAND_ITEM_ID } from '../src/ui/mount';
@@ -998,5 +999,102 @@ describe('设置卡直通、魔棒单项降级与启动前冻结中止', () => {
     mounted.unmount();
     panel.destroy();
     c.destroy();
+  });
+
+  it('11.14 v0.3.0 UI 回归：Tab 2 钉选/自动步进授权/解藏预览 + Tab 4 回收站预览与切页废票', async () => {
+    vi.stubGlobal('crypto', webcrypto);
+    localStorage.setItem('old_plugin_cache_v1', 'cached-payload-secret');
+    localStorage.setItem('st_lightboat', '{"schemaVersion":1}');
+    try {
+      const f = fixture();
+      const c = f.create({ document });
+
+      const panel = createShadowPanelHost(c, window, document);
+      panel.open();
+      await flush(25);
+      const shadow = document.getElementById('st-lightboat-modal-host')!.shadowRoot!;
+
+      // 1. Tab 2：钉选可见楼层 -> 显示 📌 已钉选，再点「开启本聊自动步进…」弹出显式授权框并确认
+      shadow.getElementById('lb-tab-context')!.click();
+      await flush(25);
+
+      const pinBtn = Array.from(shadow.querySelectorAll<HTMLButtonElement>('#lb-panel-context button')).find(
+        (b) => b.textContent?.trim() === '📌 钉选',
+      )!;
+      pinBtn.click();
+      await flush(25);
+      expect(state(c).context.archive.pinCount).toBe(1);
+      expect(shadow.getElementById('lb-panel-context')!.textContent).toContain('📌 已钉选');
+
+      const autoBtn = Array.from(shadow.querySelectorAll<HTMLButtonElement>('#lb-panel-context button')).find(
+        (b) => b.textContent?.includes('开启本聊自动步进'),
+      )!;
+      autoBtn.click();
+      await flush(20);
+      expect(shadow.querySelector('.lb-dialog')?.textContent).toContain('显式授权本聊开启自动步进藏楼');
+      Array.from(shadow.querySelectorAll<HTMLButtonElement>('.lb-dialog button'))
+        .find((b) => b.textContent?.includes('我已了解，授权开启'))!
+        .click();
+      await flush(25);
+      expect(state(c).context.archive.profile.mode).toBe('auto_step');
+
+      // 切到「隐藏或系统标记」筛选并打开 /unhide 单楼解藏预览（fixture 默认 #3 为隐藏/系统楼），再按 Esc 取消
+      const hiddenFilterBtn = Array.from(shadow.querySelectorAll<HTMLButtonElement>('#lb-panel-context button')).find(
+        (b) => b.textContent?.includes('隐藏或系统标记'),
+      )!;
+      hiddenFilterBtn.click();
+      await flush(25);
+      const unhidePreviewBtn = Array.from(shadow.querySelectorAll<HTMLButtonElement>('#lb-panel-context button')).find(
+        (b) => b.textContent?.trim() === '预览解藏',
+      )!;
+      unhidePreviewBtn.click();
+      await flush(25);
+      expect(state(c).context.unhidePreview.status).toBe('readonly');
+      expect(shadow.querySelector('.lb-dialog[role="dialog"]')?.textContent).toContain('拟解藏范围');
+      shadow
+        .querySelector<HTMLElement>('.lb-dialog[role="dialog"]')!
+        .dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, composed: true }));
+      await flush(20);
+      expect(state(c).context.unhidePreview.status).toBe('idle');
+
+      // 2. Tab 4：常显回收站边界提示，勾选非受保护键并触发回收预览，按 Esc 立即废止挂起票据
+      shadow.getElementById('lb-tab-cleaner')!.click();
+      await vi.waitFor(() => expect(state(c).cleaner.scanStatus).toBe('ready'));
+      await flush(25);
+
+      const cleanerPanel = shadow.getElementById('lb-panel-cleaner')!;
+      expect(cleanerPanel.textContent).toContain('回收站位于同站 IndexedDB');
+      expect(cleanerPanel.textContent).not.toContain('cached-payload-secret');
+
+      const checkbox = cleanerPanel.querySelector<HTMLInputElement>(
+        'input[type="checkbox"][aria-label*="old_plugin_cache_v1"]',
+      )!;
+      expect(checkbox).not.toBeNull();
+      checkbox.click();
+      await flush(15);
+
+      const recycleBtn = Array.from(cleanerPanel.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
+        b.textContent?.includes('备份并移入回收站'),
+      )!;
+      expect(recycleBtn.disabled).toBe(false);
+      recycleBtn.click();
+      await flush(25);
+
+      expect(state(c).cleaner.preview?.kind).toBe('recycle');
+      expect(shadow.querySelector('[role="alertdialog"]')?.textContent).toContain('old_plugin_cache_v1');
+
+      shadow
+        .querySelector<HTMLElement>('[role="alertdialog"]')!
+        .dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, composed: true }));
+      await flush(20);
+      expect(state(c).cleaner.preview).toBeNull();
+
+      panel.destroy();
+      c.destroy();
+    } finally {
+      localStorage.removeItem('old_plugin_cache_v1');
+      localStorage.removeItem('st_lightboat');
+      vi.unstubAllGlobals();
+    }
   });
 });

@@ -1,17 +1,23 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type {
+  ChatScopeToken,
+  CleanupToken,
   HideConfirmationToken,
   LightBoatController,
   LightBoatState,
   LocalFontSummary,
+  PortableBackup,
   PreviewRevision,
+  UnhideToken,
 } from '../types/contract';
 import { LIGHTBOAT_META } from '../types/contract';
 import { formatError, formatPreferenceBanner, formatTruncationReason } from './copy';
 import type { ViewportMetrics } from './viewport';
+import { CleanupConfirmModal } from './components/CleanupConfirmModal';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { HidePreviewModal, isHidePreviewModalOpen } from './components/HidePreviewModal';
 import { RecoveryView } from './components/RecoveryView';
+import { UnhidePreviewModal } from './components/UnhidePreviewModal';
 import { FluidityTab } from './tabs/FluidityTab';
 import { ContextTab } from './tabs/ContextTab';
 import { TypographyTab } from './tabs/TypographyTab';
@@ -35,7 +41,19 @@ type ConfirmAction =
   | null
   | { readonly kind: 'delete_font'; readonly font: LocalFontSummary }
   | { readonly kind: 'reset_prefs' }
-  | { readonly kind: 'enter_safe_mode' };
+  | { readonly kind: 'enter_safe_mode' }
+  | {
+      readonly kind: 'clear_pins';
+      readonly scope: ChatScopeToken;
+      readonly pinCount: number;
+      readonly protectedCount: number;
+    }
+  | {
+      readonly kind: 'auto_step_auth';
+      readonly scope: ChatScopeToken;
+      readonly keep: number;
+      readonly threshold: number;
+    };
 
 const TABS: readonly { readonly id: LightBoatTabId; readonly full: string; readonly short: string }[] = [
   { id: 'fluidity', full: '流畅性能', short: '性能' },
@@ -75,6 +93,7 @@ export function App(props: AppProps) {
     readonly text: string;
   } | null>(null);
   const [hiddenInFlightRev, setHiddenInFlightRev] = useState<PreviewRevision | null>(null);
+  const [exportPayload, setExportPayload] = useState<PortableBackup | null>(null);
 
   const shellRef = useRef<HTMLDivElement>(null);
   const closeBtnRef = useRef<HTMLButtonElement>(null);
@@ -90,6 +109,9 @@ export function App(props: AppProps) {
   const heldSubmitKeyRef = useRef(false);
   const blockedUntilKeyUpRef = useRef(false);
   const prevPreviewRevRef = useRef<PreviewRevision | null>(null);
+  const prevUnhideRevRef = useRef<PreviewRevision | null>(null);
+  const prevCleanupTokenRef = useRef<CleanupToken | null>(null);
+  const prevTabRef = useRef<LightBoatTabId>(activeTab);
 
   useEffect(() => {
     setState(controller.getState());
@@ -139,17 +161,28 @@ export function App(props: AppProps) {
       ? state.context.preview.previewRevision
       : null;
 
+  const currentUnhideRev =
+    state.mode === 'normal' && state.context.unhidePreview.status !== 'idle'
+      ? state.context.unhidePreview.previewRevision
+      : null;
+
   const isSubmissionInFlight =
     state.mode === 'normal' &&
     (state.context.submission.status === 'prechecking' ||
       state.context.submission.status === 'in_flight');
 
-  // 每次 previewRevision 变更时，如果正按住 Space/Enter，立刻封锁本轮松键激活（P0-04）
+  // 每次 previewRevision / unhideRevision 变更时，如果正按住 Space/Enter，立刻封锁本轮松键激活（P0-04）
   if (prevPreviewRevRef.current !== currentPreviewRev) {
     if (prevPreviewRevRef.current !== null && currentPreviewRev !== null && heldSubmitKeyRef.current) {
       blockedUntilKeyUpRef.current = true;
     }
     prevPreviewRevRef.current = currentPreviewRev;
+  }
+  if (prevUnhideRevRef.current !== currentUnhideRev) {
+    if (prevUnhideRevRef.current !== null && currentUnhideRev !== null && heldSubmitKeyRef.current) {
+      blockedUntilKeyUpRef.current = true;
+    }
+    prevUnhideRevRef.current = currentUnhideRev;
   }
 
   useEffect(() => {
@@ -158,12 +191,39 @@ export function App(props: AppProps) {
     }
   }, [currentPreviewRev, hiddenInFlightRev, isSubmissionInFlight]);
 
+  const activeCleanupPreview = state.mode === 'normal' ? state.cleaner.preview : null;
+  prevCleanupTokenRef.current = activeCleanupPreview?.token ?? null;
+
+  // 切出 Tab 4 时自动废止未确认清理票据并释放导出载荷
+  useEffect(() => {
+    if (prevTabRef.current === 'cleaner' && activeTab !== 'cleaner') {
+      if (prevCleanupTokenRef.current !== null && controller.actions.kind === 'business') {
+        controller.actions.cancelCleanup(prevCleanupTokenRef.current);
+      }
+      setExportPayload(null);
+    }
+    prevTabRef.current = activeTab;
+  }, [activeTab, controller]);
+
+  // 面板卸载时废止挂起清理票据并释放瞬态导出载荷
+  useEffect(() => {
+    return () => {
+      if (prevCleanupTokenRef.current !== null && controller.actions.kind === 'business') {
+        controller.actions.cancelCleanup(prevCleanupTokenRef.current);
+      }
+    };
+  }, [controller]);
+
   const hideModalVisible =
     state.mode === 'normal' &&
     isHidePreviewModalOpen(state.context.preview) &&
     currentPreviewRev !== hiddenInFlightRev;
 
-  const hasSubModal = confirmAction !== null || hideModalVisible;
+  const unhideModalVisible = state.mode === 'normal' && state.context.unhidePreview.status !== 'idle';
+  const cleanupModalVisible = activeCleanupPreview !== null;
+
+  const hasSubModal =
+    confirmAction !== null || hideModalVisible || unhideModalVisible || cleanupModalVisible;
 
   // 二级弹层打开期间同步给后层主壳施加/解除 inert，确保早于任何聚焦恢复且零帧窗口（P1-04）
   useLayoutEffect(() => {
@@ -238,10 +298,45 @@ export function App(props: AppProps) {
     }
   };
 
+  const handleConfirmUnhide = (token: UnhideToken, rev: PreviewRevision) => {
+    if (!normalActions) return;
+    void normalActions.confirmUnhide({ confirmationToken: token, previewRevision: rev });
+  };
+
+  const handleCancelUnhide = (rev: PreviewRevision) => {
+    if (!normalActions) return;
+    normalActions.cancelUnhidePreview(rev);
+  };
+
+  const handleCancelCleanup = (token: CleanupToken) => {
+    if (!normalActions) return;
+    normalActions.cancelCleanup(token);
+  };
+
+  const handleConfirmCleanup = async (token: CleanupToken, conflict?: 'overwrite' | 'skip') => {
+    if (!normalActions) return;
+    const res = await normalActions.confirmCleanup(token, conflict);
+    if (res.ok && res.data.export) {
+      setExportPayload(res.data.export);
+    }
+  };
+
   const closeTopmostLayer = () => {
     if (confirmAction !== null) {
       if (!confirmBusy) {
         setConfirmAction(null);
+      }
+      return;
+    }
+    if (cleanupModalVisible && activeCleanupPreview !== null) {
+      if (state.mode === 'normal' && !state.cleaner.busy) {
+        handleCancelCleanup(activeCleanupPreview.token);
+      }
+      return;
+    }
+    if (unhideModalVisible && currentUnhideRev !== null) {
+      if (!isSubmissionInFlight) {
+        handleCancelUnhide(currentUnhideRev);
       }
       return;
     }
@@ -351,6 +446,29 @@ export function App(props: AppProps) {
             }
           }
         }
+      } else if (confirmAction.kind === 'clear_pins') {
+        const res = await normalActions.clearChatPins(confirmAction.scope);
+        if (res.ok) {
+          setGlobalNotice({ tone: 'success', text: '已清空当前单聊全部 Pin 钉选记录。' });
+        } else {
+          setGlobalNotice({ tone: 'danger', text: formatError(res.error) });
+        }
+      } else if (confirmAction.kind === 'auto_step_auth') {
+        const res = await normalActions.setChatArchive({
+          scope: confirmAction.scope,
+          mode: 'auto_step',
+          keep: confirmAction.keep,
+          threshold: confirmAction.threshold,
+          authorized: true,
+        });
+        if (res.ok) {
+          setGlobalNotice({
+            tone: 'success',
+            text: `已授权本聊开启自动步进（保留最近 ${confirmAction.keep} 条，跳过 #0 与已钉选楼层）。`,
+          });
+        } else {
+          setGlobalNotice({ tone: 'danger', text: formatError(res.error) });
+        }
       } else if (confirmAction.kind === 'enter_safe_mode') {
         await normalActions.setPersistedSafeMode(true);
       }
@@ -381,7 +499,7 @@ export function App(props: AppProps) {
       return;
     }
 
-    if (e.key === 'Tab' && confirmAction === null && !hideModalVisible && shellRef.current) {
+    if (e.key === 'Tab' && !hasSubModal && shellRef.current) {
       const list = getFocusableElements(shellRef.current);
       if (list.length === 0) return;
       const first = list[0]!;
@@ -452,8 +570,24 @@ export function App(props: AppProps) {
                 confirmLabel: '确认重置',
                 tone: 'primary' as const,
               }
-          : {
-              title: '切换为安全直通模式',
+          : confirmAction.kind === 'clear_pins'
+          ? {
+              title: '确认清空本聊所有 Pin 钉选',
+              description: `即将清除当前单聊的 ${confirmAction.pinCount} 条钉选记录（当前命中保护 ${confirmAction.protectedCount} 个楼层）。`,
+              note: '清空后这些楼层将不再自动跳过批量隐藏或自动步进，但不删除任何聊天记录。',
+              confirmLabel: '确认清空 Pin',
+              tone: 'danger' as const,
+            }
+          : confirmAction.kind === 'auto_step_auth'
+            ? {
+                title: '显式授权本聊开启自动步进藏楼',
+                description: `授权后，当前单聊每当新 AI 回复渲染稳定且空闲时，轻舟将自动跳过 #0 与已钉选楼层，保留最近 ${confirmAction.keep} 条，并通过 ST 原生 /hide 步进隐藏最早一段连续旧楼。`,
+                note: '此授权仅对当前单聊生效，绝不继承到其他角色或聊天。如检测到冲突、切聊、结果未知或异常将立即熔断本页自动步进；可随时切回手动提醒。',
+                confirmLabel: '我已了解，授权开启',
+                tone: 'primary' as const,
+              }
+            : {
+                title: '切换为安全直通模式',
               description: '启用安全直通后，轻舟会立即停止本页所有业务观察器、历史纯文本减绘与本地字体样式，并尝试向宿主请求防抖保存直通标记。',
               note: '进入安全直通后，如需恢复正常模式，请在恢复界面退出直通并手动刷新页面核对。',
               confirmLabel: '立即进入安全直通',
@@ -472,7 +606,7 @@ export function App(props: AppProps) {
       onKeyUp={handleOverlayKeyUp}
       onKeyPress={(e) => e.stopPropagation()}
       onClick={(e) => {
-        if (e.target === e.currentTarget && confirmAction === null && !hideModalVisible) {
+        if (e.target === e.currentTarget && !hasSubModal) {
           onClose();
         }
       }}
@@ -587,7 +721,13 @@ export function App(props: AppProps) {
               ) : activeTab === 'context' ? (
                 <ContextTab
                   state={state.context}
-                  actions={normalActions}
+                  getActions={() =>
+                    controller.mode === 'normal' && controller.actions.kind === 'business'
+                      ? controller.actions
+                      : null
+                  }
+                  onRequestClearPins={(info) => openConfirm({ kind: 'clear_pins', ...info })}
+                  onRequestAutoStepAuth={(info) => openConfirm({ kind: 'auto_step_auth', ...info })}
                   onRecoverLostFocus={() => {
                     const doc = shadowRoot.host.ownerDocument;
                     const active = doc.activeElement;
@@ -609,7 +749,16 @@ export function App(props: AppProps) {
                   onRequestDeleteFont={(font) => openConfirm({ kind: 'delete_font', font })}
                 />
               ) : (
-                <CleanerTab state={state.cleaner} actions={normalActions} />
+                <CleanerTab
+                  state={state.cleaner}
+                  getActions={() =>
+                    controller.mode === 'normal' && controller.actions.kind === 'business'
+                      ? controller.actions
+                      : null
+                  }
+                  exportPayload={exportPayload}
+                  onClearExportPayload={() => setExportPayload(null)}
+                />
               )}
             </div>
           ) : null}
@@ -633,6 +782,27 @@ export function App(props: AppProps) {
           onCancel={handleCancelPreview}
           onCloseOnly={handleClosePreviewOnly}
           onConfirm={handleConfirmHide}
+        />
+      ) : null}
+
+      {state.mode === 'normal' && state.context.unhidePreview.status !== 'idle' ? (
+        <UnhidePreviewModal
+          key={state.context.unhidePreview.previewRevision}
+          preview={state.context.unhidePreview}
+          submission={state.context.submission}
+          isActivationBlockedByHeldKey={() => blockedUntilKeyUpRef.current}
+          onCancel={handleCancelUnhide}
+          onConfirm={handleConfirmUnhide}
+        />
+      ) : null}
+
+      {state.mode === 'normal' && cleanupModalVisible && activeCleanupPreview !== null ? (
+        <CleanupConfirmModal
+          key={activeCleanupPreview.kind}
+          preview={activeCleanupPreview}
+          busy={state.cleaner.busy}
+          onCancel={handleCancelCleanup}
+          onConfirm={(token, conflict) => void handleConfirmCleanup(token, conflict)}
         />
       ) : null}
 

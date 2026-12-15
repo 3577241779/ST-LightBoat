@@ -75,6 +75,7 @@ export interface PerfActions {
   followChat(): ActionResult;
 }
 export interface EntrySummary {
+  readonly archiveReminderCount: number;
   readonly mode: LightBoatState['mode'];
   readonly generation: InstanceGeneration;
   readonly preset: PerfPreset | null;
