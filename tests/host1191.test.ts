@@ -40,6 +40,7 @@ function environment() {
   const slash = { executeSlashCommandsWithOptions: f.execute, parser: new Parser() };
   const modules: Record<string, unknown> = {
     'scripts/user.js': user,
+    'scripts/extensions.js': { extensionNames: [], findExtension: () => null },
     'script.js': script,
     'scripts/constants.js': { SWIPE_STATE: { NONE: 'none' } },
     'scripts/slash-commands.js': slash,
@@ -83,7 +84,7 @@ function environment() {
 
 describe('rev4.1 · 1.19.1 规范模块、身份与宿主时序', () => {
   it.each(['scripts/slash-commands.js', 'SlashCommandParser.js'])(
-    '子路径只解析六次，source=%s 不误封',
+    '七个规范模块各解析一次，未启用 regex 不加载其引擎，source=%s 不误封',
     async (source) => {
       const f = environment();
       f.command.source = source;
@@ -194,6 +195,19 @@ describe('rev4.1 · 1.19.1 规范模块、身份与宿主时序', () => {
     expect(host.account().status).toBe('single_user_verified');
     f.user.accountsEnabled = value;
     expect(host.account().status).toBe('unknown');
+  });
+  it('隐藏助手弱信号为访问器时不执行外部代码也不签发写权限', async () => {
+    const f = environment(),
+      h = new StHost(await f.bind(), f.doc);
+    h.start();
+    const get = vi.fn(() => ({ enabled: false }));
+    f.ctx.extensionSettings = Object.defineProperty({}, 'hide', { get });
+    expect(h.view().idle).toBe(false);
+    expect(get).not.toHaveBeenCalled();
+    const enabled = vi.fn(() => false);
+    f.ctx.extensionSettings = { hide: Object.defineProperty({}, 'enabled', { get: enabled }) };
+    expect(h.view().idle).toBe(false);
+    expect(enabled).not.toHaveBeenCalled();
   });
   it('静止证据含推理编辑、删除、Swipe 及自动写者总开关，不采信弹窗', async () => {
     const f = environment();

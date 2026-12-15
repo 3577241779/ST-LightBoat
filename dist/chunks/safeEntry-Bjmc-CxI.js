@@ -1,4 +1,4 @@
-import { s as h } from "./roots-sY3G9w5n.js";
+import { s as h } from "./roots-C2mPVAqH.js";
 function k(l, t = document) {
   const c = h(t), n = t.createElement("div");
   if (n.id = "st-lightboat-entry-card", c?.querySelector("#" + n.id)) return () => {

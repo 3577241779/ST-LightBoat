@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type {
   ChatScopeToken,
+  CoexistenceState,
   ContextState,
   LightBoatBusinessActions,
   MessageRowToken,
@@ -10,11 +11,13 @@ import {
   formatBlockedReason,
   formatError,
   formatErrorCode,
+  formatPeerName,
   formatSubmissionOutcome,
 } from '../copy';
 
 export interface ContextTabProps {
   readonly state: ContextState;
+  readonly coexistence: CoexistenceState;
   readonly getActions: () => LightBoatBusinessActions | null;
   readonly onRecoverLostFocus?: () => void;
   readonly onRequestClearPins?: (input: {
@@ -44,7 +47,8 @@ function parsePositiveInt(raw: string): number | null {
 }
 
 export function ContextTab(props: ContextTabProps) {
-  const { state, getActions, onRecoverLostFocus, onRequestClearPins, onRequestAutoStepAuth } = props;
+  const { state, coexistence, getActions, onRecoverLostFocus, onRequestClearPins, onRequestAutoStepAuth } = props;
+  const autoHideBlocker = coexistence.blocked.autoHide;
   const {
     session,
     eligibilityStats,
@@ -316,6 +320,15 @@ export function ContextTab(props: ContextTabProps) {
           )}
         </div>
 
+        {autoHideBlocker ? (
+          <div class="lb-banner" data-tone="warn" role="status">
+            <span class="lb-banner-title">已为「{formatPeerName(autoHideBlocker)}」让出自动藏楼</span>
+            <span>
+              检测到「{formatPeerName(autoHideBlocker)}」已启用，为避免两边重复藏楼，轻舟已自动关闭本页的自动藏楼；你仍可手动预览和整理。
+            </span>
+          </div>
+        ) : null}
+
         {isSingle && archive.reminderCount > 0 ? (
           <div class="lb-banner" data-tone="info" role="status">
             <span class="lb-banner-title">
@@ -370,7 +383,7 @@ export function ContextTab(props: ContextTabProps) {
           <div class="lb-empty">请先在 SillyTavern 中打开一段单聊或群聊。</div>
         ) : isGroup ? (
           <div class="lb-banner" data-tone="warn">
-            群聊仅支持下方查找与已挂载楼层定位，不提供群聊隐藏、解藏或自动步进写入。
+            群聊只支持查找和定位已显示的消息，不支持隐藏、取消隐藏或自动藏楼。
           </div>
         ) : (
           <>
@@ -447,9 +460,9 @@ export function ContextTab(props: ContextTabProps) {
         <section class="lb-card" aria-label="钉选保护与自动藏楼策略">
           <div class="lb-card-head">
             <div>
-              <h2 class="lb-card-title">关键楼层钉选（Pin）与自动藏楼策略</h2>
+              <h2 class="lb-card-title">重要楼层固定与自动藏楼</h2>
               <p class="lb-card-desc">
-                Pin 基于消息指纹匹配（非纯楼号），在批藏与自动步进中永久豁免；自动步进必须针对当前单聊单独显式授权，绝不从默认模板继承。
+                批量和自动藏楼会跳过与固定记录匹配的消息，楼号变化不影响识别。编辑消息后请重新核对。自动藏楼只对当前单聊生效。
               </p>
             </div>
             <div class="lb-row-top">
@@ -464,20 +477,20 @@ export function ContextTab(props: ContextTabProps) {
                 }
               >
                 {archive.autoFuse
-                  ? '本页自动步进已熔断退让'
+                  ? '本页自动藏楼已暂停退让'
                   : archive.profile.mode === 'auto_step'
-                    ? '本聊：自动步进（已授权）'
+                    ? '本聊：自动藏楼（已授权）'
                     : '本聊：手动提醒'}
               </span>
               <span class="lb-badge">{archive.hasOverride ? '本聊独立规则' : '继承账户默认'}</span>
-              {archive.pending ? <span class="lb-badge" data-tone="warn">自动步进等待空闲…</span> : null}
+              {archive.pending ? <span class="lb-badge" data-tone="warn">自动藏楼等待空闲…</span> : null}
               {archive.saving ? <span class="lb-badge">保存请求中…</span> : null}
             </div>
           </div>
 
           {archive.autoFuse ? (
             <div class="lb-banner" data-tone="danger" role="status">
-              <span class="lb-banner-title">本页自动步进已熔断退让</span>
+              <span class="lb-banner-title">本页自动藏楼已暂停退让</span>
               <span>
                 原因：{formatErrorCode(archive.autoFuse)}。本页不再自动派发 /hide，请核对聊天后手动处理或切回手动提醒。
               </span>
@@ -486,17 +499,17 @@ export function ContextTab(props: ContextTabProps) {
 
           {!archive.writable ? (
             <div class="lb-banner" data-tone="warn" role="status">
-              当前账户未核验或配置为只读保护，Pin 与归档策略设置已锁定。
+              当前账户未核验或配置为只读保护，固定保护与归档策略设置已锁定。
             </div>
           ) : null}
 
           <div class="lb-metrics">
             <div class="lb-metric">
-              <span class="lb-metric-label">本聊 Pin 记录 / 命中楼数</span>
+              <span class="lb-metric-label">本聊固定记录 / 命中楼数</span>
               <span class="lb-metric-val lb-num">
                 {archive.pinCount} 条 / {archive.protectedCount} 楼
               </span>
-              <span class="lb-metric-sub">编辑正文或换 Swipe 可能改变指纹命中</span>
+              <span class="lb-metric-sub">编辑正文或切换分支可能改变指纹命中</span>
             </div>
             <div class="lb-metric">
               <span class="lb-metric-label">账户默认模板（仅手动）</span>
@@ -504,7 +517,7 @@ export function ContextTab(props: ContextTabProps) {
                 保留 {archive.defaults.keep} · 提醒 ≥{archive.defaults.threshold}
               </span>
               <span class="lb-metric-sub">
-                {archive.lastAutoStage ? `上次自动步进阶段：${archive.lastAutoStage}` : '尚未触发自动步进'}
+                {archive.lastAutoStage ? `上次自动藏楼阶段：${archive.lastAutoStage}` : '尚未触发自动藏楼'}
               </span>
             </div>
           </div>
@@ -553,7 +566,7 @@ export function ContextTab(props: ContextTabProps) {
                       keep: parsedRuleKeep,
                       threshold: parsedRuleThreshold,
                     }),
-                  '已更新账户默认手动提醒模板（已请求宿主防抖保存）。',
+                  '已更新账户默认手动提醒模板（已请求酒馆自动保存）。',
                 );
               }}
             >
@@ -603,7 +616,7 @@ export function ContextTab(props: ContextTabProps) {
                 });
               }}
             >
-              开启本聊自动步进…
+              开启本聊自动藏楼…
             </button>
 
             {archive.hasOverride ? (
@@ -639,13 +652,13 @@ export function ContextTab(props: ContextTabProps) {
                 });
               }}
             >
-              清空本聊 Pin
+              清空本聊固定保护
             </button>
           </div>
         </section>
       ) : null}
 
-      {/* 3. 当前聊天导航、单楼 Pin 与安全解藏 */}
+      {/* 3. 当前聊天导航、单楼固定与安全解藏 */}
       <section class="lb-card" aria-label="当前聊天导航与查找">
         <div class="lb-card-head">
           <div>

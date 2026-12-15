@@ -27,7 +27,14 @@ export interface ViewportMetrics {
   readonly mode: ViewportLayoutMode;
   readonly narrow: boolean;
   readonly short: boolean;
+  readonly commandPaletteEligible: boolean;
   readonly reducedMotion: boolean;
+}
+
+export interface CommandPalettePointerHints {
+  readonly coarsePointer?: boolean;
+  readonly canHover?: boolean;
+  readonly anyFinePointer?: boolean;
 }
 
 /**
@@ -39,6 +46,22 @@ export function resolveLayoutMode(width: number, height: number): ViewportLayout
     return 'desktop';
   }
   return 'compact';
+}
+
+/**
+ * 桌面快捷命令面板准入资格（独立于布局模式，P1-04）：
+ * 必须同时满足桌面布局、短边 >= 500（排除 844×390 等横屏手机）、且非纯粗指针无悬停设备
+ * （保留带鼠标/触控板或 fine 指针的桌面触屏笔记本）。
+ */
+export function resolveCommandPaletteEligible(
+  width: number,
+  height: number,
+  hints?: CommandPalettePointerHints,
+): boolean {
+  if (resolveLayoutMode(width, height) !== 'desktop') return false;
+  if (Math.min(width, height) < 500) return false;
+  if (hints?.coarsePointer && !hints.canHover && !hints.anyFinePointer) return false;
+  return true;
 }
 
 interface ParsedTransform {
@@ -231,9 +254,21 @@ export function measureViewport(
     }
   }
 
-  const reducedMotion = Boolean(win.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+  const matchQuery = (q: string): boolean => {
+    try {
+      return Boolean(win.matchMedia?.(q)?.matches);
+    } catch {
+      return false;
+    }
+  };
+  const reducedMotion = matchQuery('(prefers-reduced-motion: reduce)');
   const roundedW = Math.round(width);
   const roundedH = Math.round(height);
+  const commandPaletteEligible = resolveCommandPaletteEligible(roundedW, roundedH, {
+    coarsePointer: matchQuery('(pointer: coarse)'),
+    canHover: matchQuery('(hover: hover)') || matchQuery('(any-hover: hover)'),
+    anyFinePointer: matchQuery('(pointer: fine)') || matchQuery('(any-pointer: fine)'),
+  });
 
   return {
     width: roundedW,
@@ -245,6 +280,7 @@ export function measureViewport(
     mode: resolveLayoutMode(roundedW, roundedH),
     narrow: roundedW < 420,
     short: roundedH <= 440,
+    commandPaletteEligible,
     reducedMotion,
   };
 }

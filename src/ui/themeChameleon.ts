@@ -377,18 +377,20 @@ export function verifyThemeContrast(palette: ResolvedThemeTokens): boolean {
     if (contrastRatio(muted, bg) < 4.5) return false;
   }
 
-  // 主按钮默认与悬停文字、已选 Tab（accent on surface）、徽标/横幅语义文字、开关圆点对轨道及非文本边界（P1-06）
+  // 主按钮默认与悬停文字、已选 Tab（accent on surface / cardAlt）、行内详情标题（accent on cardAlt）、徽标/横幅语义文字、开关圆点对轨道及非文本边界（P1-06 / P1-10）
   return (
     contrastRatio(accentText, accent) >= 4.5 &&
     contrastRatio(accentText, accentHover) >= 4.5 &&
     contrastRatio(accent, surface) >= 4.5 &&
     contrastRatio(accent, card) >= 4.5 &&
+    contrastRatio(accent, cardAlt) >= 4.5 &&
     contrastRatio(accent, accentSoft) >= 4.5 &&
     contrastRatio(primary, accentSoft) >= 4.5 &&
     contrastRatio(success, successSoft) >= 4.5 &&
     contrastRatio(warn, warnSoft) >= 4.5 &&
     contrastRatio(danger, dangerSoft) >= 4.5 &&
     contrastRatio(danger, card) >= 4.5 &&
+    contrastRatio(danger, cardAlt) >= 4.5 &&
     contrastRatio(border, card) >= 3.0 &&
     contrastRatio(border, surface) >= 3.0 &&
     contrastRatio(switchTrackOff, card) >= 3.0 &&
@@ -422,38 +424,16 @@ function buildChameleonPalette(
     a: 1,
   };
 
-  let accentHex = base.accent;
-  let accentHoverHex = base.accentHover;
-  let accentSoftHex = base.accentSoft;
-  let accentTextHex = base.accentText;
-
-  if (accentHint) {
-    const ah = rgbToHsl(accentHint);
-    if (ah.s >= 0.16) {
-      const aCol: ParsedRgba = {
-        ...hslToRgb(ah.h, Math.min(0.75, Math.max(0.42, ah.s)), tone === 'light' ? 0.30 : 0.68),
-        a: 1,
-      };
-      const aHover: ParsedRgba = {
-        ...hslToRgb(ah.h, Math.min(0.78, Math.max(0.45, ah.s)), tone === 'light' ? 0.23 : 0.77),
-        a: 1,
-      };
-      const aSoft: ParsedRgba = {
-        ...hslToRgb(ah.h, Math.min(0.45, Math.max(0.20, ah.s * 0.65)), tone === 'light' ? 0.86 : 0.17),
-        a: 1,
-      };
-      accentHex = toHex(aCol);
-      accentHoverHex = toHex(aHover);
-      accentSoftHex = toHex(aSoft);
-      accentTextHex = tone === 'light' ? '#ffffff' : '#08121f';
-    }
-  }
-
   const mixedBorder = mixOpaque(borderBase, borderSeed, 0.45);
   const borderHex = toHex(mixedBorder);
   const switchThumbOffHex = relativeLuminance(mixedBorder) > 0.35 ? '#000000' : '#ffffff';
 
-  const candidate: ResolvedThemeTokens = {
+  const makeCandidate = (
+    accentHex: string,
+    accentHoverHex: string,
+    accentSoftHex: string,
+    accentTextHex: string,
+  ): ResolvedThemeTokens => ({
     ...base,
     mode: 'auto',
     surfaceBg: toHex(mixOpaque(surfaceBase, tintSeed, tintStrength)),
@@ -469,9 +449,35 @@ function buildChameleonPalette(
     switchThumbOff: switchThumbOffHex,
     switchThumbOn: accentTextHex,
     fallbackApplied: false,
-  };
+  });
 
-  return verifyThemeContrast(candidate) ? candidate : null;
+  if (accentHint) {
+    const ah = rgbToHsl(accentHint);
+    if (ah.s >= 0.16) {
+      const accentSat = Math.min(0.75, Math.max(0.42, ah.s));
+      const hoverSat = Math.min(0.78, Math.max(0.45, ah.s));
+      const softSat = Math.min(0.45, Math.max(0.20, ah.s * 0.65));
+      const aSoft: ParsedRgba = {
+        ...hslToRgb(ah.h, softSat, tone === 'light' ? 0.86 : 0.17),
+        a: 1,
+      };
+      const accentTextHex = tone === 'light' ? '#ffffff' : '#08121f';
+      const lightnessSteps = tone === 'light' ? [0.30, 0.27, 0.24, 0.21, 0.18] : [0.68, 0.72, 0.76, 0.80];
+
+      for (const l of lightnessSteps) {
+        const aCol: ParsedRgba = { ...hslToRgb(ah.h, accentSat, l), a: 1 };
+        const hoverL = tone === 'light' ? Math.max(0.14, l - 0.06) : Math.min(0.86, l + 0.08);
+        const aHover: ParsedRgba = { ...hslToRgb(ah.h, hoverSat, hoverL), a: 1 };
+        const candidate = makeCandidate(toHex(aCol), toHex(aHover), toHex(aSoft), accentTextHex);
+        if (verifyThemeContrast(candidate)) {
+          return candidate;
+        }
+      }
+    }
+  }
+
+  const fallbackAccentCandidate = makeCandidate(base.accent, base.accentHover, base.accentSoft, base.accentText);
+  return verifyThemeContrast(fallbackAccentCandidate) ? fallbackAccentCandidate : null;
 }
 
 /**

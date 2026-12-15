@@ -14,6 +14,36 @@ import { attempt, record } from '../../kernel/results';
 
 const sans = { kind: 'system', stack: 'sans' } as const;
 const serif = { kind: 'system', stack: 'serif' } as const;
+// A missing font only changes the applied view. Preserve the durable binding by id.
+export function availableLayers(l: TypographyLayers, ids: ReadonlySet<FontId>) {
+  let missing = false;
+  const apply = (b: FontBinding) => {
+    if (b.kind !== 'local' || ids.has(b.id)) return b;
+    missing = true;
+    return sans;
+  };
+  const layers: TypographyLayers = {
+    global: { ...l.global, font: apply(l.global.font) },
+    body: { ...l.body, font: l.body.font && apply(l.body.font) },
+    dialogue: { ...l.dialogue, font: apply(l.dialogue.font) },
+    unicode: {
+      ...l.unicode,
+      cjk: apply(l.unicode.cjk),
+      latin: apply(l.unicode.latin),
+      digits: apply(l.unicode.digits),
+    },
+    custom: { ...l.custom, font: apply(l.custom.font) },
+  };
+  return { layers, missing };
+}
+// A legacy missing id is grandfathered only in its original slot, including
+// disabled slots. Moving it to a different layer counts as a new binding.
+export function projectLayerEdit(target: TypographyLayers, previous: TypographyLayers, ids: ReadonlySet<FontId>) {
+  const prior = new Map(localLayers(previous, true).map(({ slot, id }) => [slot, id]));
+  if (localLayers(target, true).some(({ slot, id }) => !ids.has(id) && prior.get(slot) !== id))
+    return null;
+  return availableLayers(target, ids);
+}
 export function defaultLayers(): TypographyLayers {
   return {
     global: { enabled: false, font: sans },

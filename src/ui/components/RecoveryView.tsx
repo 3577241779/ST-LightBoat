@@ -47,7 +47,7 @@ export function RecoveryView(props: RecoveryViewProps) {
     if (res.ok && res.persistenceStatus === 'save_requested_debounced') {
       setFeedback({
         tone: 'warn',
-        text: '已清除本页直通标记并请求宿主防抖保存（不承诺已落盘），请手动刷新页面后核对是否已恢复正常模式。',
+        text: '已清除本页直通标记并请求酒馆保存，请刷新后核对是否恢复正常模式。',
       });
     } else if (!res.ok) {
       setFeedback({

@@ -70,7 +70,11 @@ export function mountHistory(port: HistoryPort) {
   let releaseAnchor: (() => void) | undefined;
   let nativeRate: number | undefined;
   const competing = () =>
-    !!(doc.defaultView && Reflect.get(doc.defaultView, '__stChatRenderOptimizerLoaded')) ||
+    (port.competing?.() ??
+      !!(
+        doc.defaultView &&
+        Object.getOwnPropertyDescriptor(doc.defaultView, '__stChatRenderOptimizerLoaded')?.value
+      )) ||
     !!root?.querySelector('.bai-bai-toolkit-long-chat-bottom-anchor');
   function report(phase: HistoryState['phase'], reason: HistoryState['reason'] = null) {
     if (!dead && port.valid()) port.emit({ phase, reason, loaded, batch });

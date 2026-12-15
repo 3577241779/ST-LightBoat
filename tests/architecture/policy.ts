@@ -6,7 +6,11 @@ import ts from 'typescript';
  * real source tree. Red-team samples are virtual ES modules with isolated lexical scopes.
  * Only text is analyzed. No sample code runs in the test process or the browser.
  */
-export function auditProgram(inputs: readonly { path: string; source: string }[], synthetic = false) {
+export function auditProgram(
+  inputs: readonly { path: string; source: string }[],
+  synthetic = false,
+  requireCompilable = false,
+) {
   const options: ts.CompilerOptions = {
     strict: true,
     types: [],
@@ -27,6 +31,10 @@ export function auditProgram(inputs: readonly { path: string; source: string }[]
   const text = new Map(paths.map((path, i) => [path, inputs[i]!.source]));
   host.readFile = (path) => text.get(resolve(path)) ?? read(path);
   const program = ts.createProgram(paths, options, host);
+  if (requireCompilable) {
+    const diagnostics = ts.getPreEmitDiagnostics(program);
+    if (diagnostics.length) throw Error(ts.formatDiagnostics(diagnostics, host));
+  }
   const checker = program.getTypeChecker();
   return paths.map((path, i) => {
     const file = program.getSourceFile(path);
@@ -99,6 +107,24 @@ const history = 'adapters/st/historyBridge.ts';
 const limit = 'adapters/st/truncationBridge.ts';
 const hub = 'kernel/domObserverHub.ts';
 const roots = 'adapters/st/roots.ts';
+const avatar = 'adapters/st/avatarTemplate.ts';
+const peers = 'adapters/st/peerObservers.ts';
+const coexist = 'adapters/st/coexistence.ts';
+const v3 = 'st_lightboat_profile_v3';
+const peerSignals = new Set([
+  '__baiBaiToolkitExtensionInstalled',
+  '__baiBaiToolkitSaveRequestGzipFetchPatched',
+  'jQuery',
+  '__cocktailPanelLoaded',
+  '__stRegexRefreshOptimizerLoaded',
+  '__stChatRenderOptimizerLoaded',
+  '__stWorldInfoDragOptimizerLoaded',
+  '__stRegexDragOptimizerLoaded',
+  'HideHelper_interceptGeneration',
+  '__cocktailPlusLoaded',
+  '__cocktailPlusFetchObserverInstalled',
+  '__cocktailPlusEarlyBridge',
+]);
 const preflight = 'adapters/st/preflight.ts';
 const native = 'adapters/stHost.ts';
 const bootstrap = 'adapters/bootstrap1191.ts';
@@ -133,6 +159,9 @@ const isMember = (e: ts.Node): e is ts.PropertyAccessExpression | ts.ElementAcce
 function audit(sf: ts.SourceFile, file: string, checker: ts.TypeChecker) {
   const issues = new Set<string>();
   const ui = file.startsWith('ui/');
+  const diagnostic = [coexist, 'adapters/st/overviewProbe.ts', 'engines/diagnostics/overview.ts'].includes(
+    file,
+  );
   const cleaned = file === inspector || file.endsWith('/CleanerTab.tsx');
   const fail = (rule: string, n: ts.Node) => {
     const p = sf.getLineAndCharacterOfPosition(n.getStart());
@@ -477,8 +506,18 @@ function audit(sf: ts.SourceFile, file: string, checker: ts.TypeChecker) {
     )
       fail('TELEMETRY:metadata', n);
   }
-  function checkRead(n: ts.Node, name?: string, receiver?: ts.Expression) {
+  function checkRead(n: ts.Node, name?: string, receiver?: ts.Expression, index?: ts.Expression) {
     if (name === undefined) {
+      // Open-ended keys can select a forbidden field on an otherwise ordinary object.
+      // Inspect each finite alternative using the same policy as a direct read.
+      if (ui && index) {
+        const t = checker.getTypeAtLocation(constant(index));
+        for (const part of t.isUnion() ? t.types : [t]) {
+          if (part.isStringLiteral()) checkRead(n, part.value, receiver);
+          else if (!(part.flags & (ts.TypeFlags.NumberLike | ts.TypeFlags.ESSymbolLike)))
+            fail('BOUNDARY:dynamic-key', n);
+        }
+      }
       if (receiver) {
         if (file === pipeline && ['Response', 'Request', 'Headers', 'RequestInit'].includes(type(receiver)))
           fail('TELEMETRY:metadata', n);
@@ -494,6 +533,34 @@ function audit(sf: ts.SourceFile, file: string, checker: ts.TypeChecker) {
       return;
     }
     if (receiver) checkStores(n, name, receiver);
+    if (
+      ui &&
+      /^(?:__st|__cocktail|__baiBai|__traffic|HideHelper_|nytw|Ny-font-manager$|cocktail-plus$|st-.*-optimizer$|extensionSettings$|getExtensionManifest$|findExtension$|st_lightboat_|st_traffic_inspector$|baiBaiToolkit$)/i.test(
+        name,
+      )
+    )
+      fail('V3:ui', n);
+    if (
+      diagnostic &&
+      (storage.has(name) ||
+        [
+          'Generate',
+          'getSortedEntries',
+          'contentWindow',
+          'contentDocument',
+          'openCursor',
+          'estimate',
+          'databases',
+          'cookie',
+          'readText',
+          'getItem',
+        ].includes(name) ||
+        (['frames', 'parent', 'top'].includes(name) &&
+          (receiver
+            ? ['Window', 'WindowProxy', 'typeof globalThis'].includes(type(receiver))
+            : declared(n)?.getSourceFile().isDeclarationFile)))
+    )
+      fail('V3:readonly', n);
     telemetryRead(n, name, receiver);
     if (
       ['fetch', 'XMLHttpRequest', 'FetchPipeline'].includes(name) &&
@@ -549,7 +616,11 @@ function audit(sf: ts.SourceFile, file: string, checker: ts.TypeChecker) {
         (ts.isVariableDeclaration(n.parent) && !callable(n)))
     )
       fail('LIFETIME:actions', n);
-    if (ui && ['chat', 'mes', 'swipes', 'is_system', 'messages'].includes(name) && receiver)
+    if (
+      ui &&
+      ['chat', 'mes', 'swipes', 'is_system', 'messages'].includes(name) &&
+      (receiver || (ts.isBindingElement(n) && ts.isObjectBindingPattern(n.parent)))
+    )
       fail('BOUNDARY:chat', n);
   }
 
@@ -562,12 +633,78 @@ function audit(sf: ts.SourceFile, file: string, checker: ts.TypeChecker) {
     );
   }
 
+  // Assignment patterns use object/array literals, not BindingElement nodes.
+  // Traverse the targets only. Values in defaults are ordinary expressions.
+  function checkUiPattern(pattern: ts.Expression, source: ts.Expression) {
+    const node = unwrap(pattern);
+    if (ts.isArrayLiteralExpression(node)) {
+      for (const item of node.elements) checkUiPattern(item, source);
+    } else if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+      checkUiPattern(node.left, source);
+    } else if (ts.isObjectLiteralExpression(node)) {
+      for (const field of node.properties) {
+        if (ts.isSpreadAssignment(field)) continue;
+        const index = ts.isComputedPropertyName(field.name) ? field.name.expression : undefined;
+        checkRead(field, prop(field.name), source, index);
+        if (ts.isPropertyAssignment(field)) checkUiPattern(field.initializer, source);
+      }
+    }
+  }
+
   function assignment(n: ts.Node, receiver: ts.Expression, name: string | undefined, how: string) {
     checkRead(n, name, receiver);
     if (name === 'fetch' && how === '=' && networkAccess(n, receiver)) return;
     const r = unwrap(receiver);
     const canonical = constant(r);
     const target = canonical.getText();
+    if (name === 'loading') fail('V3:avatar-owner', n);
+    const profileMethod = file === native && inside(n, 'saveProfile');
+    if (profileMethod && (r.getText() === 'bag' || target === 'ctx.extensionSettings') && name !== v3)
+      fail('V3:profile-key', n);
+    if (
+      diagnostic &&
+      (target.includes('extensionSettings') ||
+        ['HostContext', 'Window', 'Document'].includes(type(r)) ||
+        (ts.isCallExpression(canonical) && ['data', 'value'].includes(method(canonical.expression) ?? '')))
+    )
+      fail('V3:readonly', n);
+    if (name === v3) {
+      const fn = nameOf(callable(n)),
+        d = declared(r);
+      const rollback = fn === 'rollback' && ancestor(n, ts.isIfStatement);
+      const keyNode = ts.isElementAccessExpression(n) ? n.argumentExpression : undefined;
+      if (
+        !profileMethod ||
+        type(r) !== 'Record' ||
+        r.getText() !== 'bag' ||
+        !d ||
+        !ts.isVariableDeclaration(d) ||
+        normalized(d.initializer) !== 'ctx.extensionSettings' ||
+        !keyNode ||
+        keyNode.getText() !== 'profileKey' ||
+        !declared(keyNode)
+          ?.getSourceFile()
+          .fileName.replaceAll('\\', '/')
+          .endsWith('/src/kernel/profileV3.ts') ||
+        !(
+          (fn === 'saveProfile' && normalized(n.parent) === 'bag[profileKey]=mine') ||
+          (rollback &&
+            (normalized(n.parent) === 'deletebag[profileKey]' ||
+              normalized(n.parent) === 'bag[profileKey]=previous.ref'))
+        )
+      )
+        fail('V3:profile-owner', n);
+      const g = guardsBefore(n);
+      if (
+        rollback
+          ? !ancestor(
+              n,
+              (p): p is ts.IfStatement => ts.isIfStatement(p) && normalized(p.expression) === 'owned()',
+            ) || !g.includes('writingProfile.get(bag)!==rollback')
+          : !g.includes('!allowed()') || !g.includes('!matchesProfile(previous,bag)') || !g.includes('!mine')
+      )
+        fail('V3:profile-live', n);
+    }
     if (type(receiver) === 'Storage') fail('DATA/WRITES:storage', n);
     if (isMessageTree(receiver) || (name && names.has(name))) fail('DATA/WRITES:message', n);
     if (['srcdoc', 'innerHTML', 'outerHTML'].includes(name ?? '')) fail('MUTATION:media-owner', n);
@@ -709,6 +846,42 @@ function audit(sf: ts.SourceFile, file: string, checker: ts.TypeChecker) {
       /^(Document|HTMLBodyElement|HTMLHtmlElement)$/.test(type(e)) ||
       ['document', 'body', 'documentElement'].includes(method(e) ?? '');
     const subtree = option(options, 'subtree');
+    if (file === peers) {
+      const fn = callable(n),
+        name = nameOf(fn),
+        config = normalized(options);
+      const node = normalized(target),
+        source = normalized(e);
+      const head =
+        name === 'watchPeerHead' &&
+        node === 'doc.head' &&
+        ts.isPropertyAccessExpression(target) &&
+        type(target.expression) === 'Document' &&
+        config === '{childList:true,subtree:true}';
+      const template =
+        name === 'watchAvatarNodes' &&
+        ts.isCallExpression(e) &&
+        declared(e.expression)
+          ?.getSourceFile()
+          .fileName.replaceAll('\\', '/')
+          .endsWith('/src/adapters/st/roots.ts') &&
+        ((node === 'template' &&
+          source === 'avatarTemplate(doc)' &&
+          config ===
+            "{childList:true,subtree:true,attributes:true,attributeFilter:['src','srcset','loading','class','chid','id']}") ||
+          (config === '{childList:true}' &&
+            ((node === 'wrapper' && source === 'avatarWrapper(doc)') ||
+              (node === 'list' && source === "scopedElement(doc,'rm_print_characters_block')"))));
+      if (
+        !(head || template) ||
+        normalized(n.expression) !== 'observer.observe' ||
+        !ts.isPropertyAccessExpression(n.expression) ||
+        type(n.expression.expression) !== 'MutationObserver' ||
+        !normalized(fn)?.includes('observer.disconnect()')
+      )
+        fail('V3:observe', n);
+      return;
+    }
     if (file === roots && nameOf(callable(n)) === 'watchRoots') {
       if (normalized(target) === 'doc.body') {
         if (subtree !== 'no') fail('OBSERVE:global', n);
@@ -836,7 +1009,7 @@ function audit(sf: ts.SourceFile, file: string, checker: ts.TypeChecker) {
     }
     const sel = methodName === 'getElementById' ? '#' + selector : selector;
     if (
-      /#(?:chat|extensions_settings2?|rm_extensions_block|extensions-settings-button|extensionsMenu)\b/.test(
+      /#(?:chat|extensions_settings2?|rm_extensions_block|extensions-settings-button|extensionsMenu|character_template|rm_print_characters_block)\b|templatesAndPopupsWrapper/.test(
         sel,
       )
     )
@@ -890,7 +1063,17 @@ function audit(sf: ts.SourceFile, file: string, checker: ts.TypeChecker) {
       const target = normalized(r.expression.expression);
       const source = normalized(receiver);
       const same =
-        source === target || (file === 'ui/shadowHost.ts' && source === 'shadow' && target === 'shadowRoot');
+        source === target ||
+        (file === 'ui/shadowHost.ts' && source === 'shadow' && target === 'shadowRoot') ||
+        (file === avatar &&
+          source === 'lease.list' &&
+          target === 'this.watch.list' &&
+          nameOf(callable(receiver)) === 'listen' &&
+          nameOf(callable(r)) === 'disconnect' &&
+          key(name) === 'error' &&
+          normalized(fn) === 'this.onError' &&
+          normalized(flags) === 'true' &&
+          normalized(callable(receiver))?.includes('this.watch=lease;'));
       return (
         same &&
         normalized(r.arguments[0]) === normalized(name) &&
@@ -926,13 +1109,28 @@ function audit(sf: ts.SourceFile, file: string, checker: ts.TypeChecker) {
     let expr = constant(n.expression);
     let methodName = method(expr);
     let args: readonly ts.Expression[] = n.arguments;
+    // Reflect.apply(Reflect.get, receiver, tuple) is a reflective read too.
+    if (ui && isMember(expr) && methodName === 'apply' && method(expr.expression) === 'Reflect') {
+      const fn = args[0] && constant(args[0]);
+      const tuple = args[2] && constant(args[2]);
+      if (!fn || !tuple || !ts.isArrayLiteralExpression(tuple)) {
+        fail('BOUNDARY:dynamic-key', n);
+        return;
+      }
+      expr = fn;
+      methodName = method(expr);
+      args = tuple.elements;
+    }
     // Also follow aliased native reflective methods used via call/apply/bind.
     if (isMember(expr) && ['call', 'apply', 'bind'].includes(methodName ?? '')) {
       const inner = constant(expr.expression),
         op = method(inner);
       if (
         op &&
-        ['get', 'set', 'defineProperty', 'defineProperties', 'assign', 'deleteProperty'].includes(op)
+        [
+          'get', 'set', 'getOwnPropertyDescriptor', 'defineProperty', 'defineProperties',
+          'assign', 'deleteProperty',
+        ].includes(op)
       ) {
         const arg = args[1] && constant(args[1]);
         if (methodName === 'apply' && !(arg && ts.isArrayLiteralExpression(arg)))
@@ -946,6 +1144,86 @@ function audit(sf: ts.SourceFile, file: string, checker: ts.TypeChecker) {
     }
     const receiver = isMember(expr) ? expr.expression : undefined;
     const [a, b, c] = args;
+    if (
+      ui && a && ts.isSpreadElement(a) &&
+      (methodName === 'get' || methodName === 'getOwnPropertyDescriptor')
+    )
+      fail('BOUNDARY:dynamic-key', n);
+    if (diagnostic && receiver && ['call', 'bind', 'apply'].includes(methodName ?? '')) {
+      const source = constant(receiver);
+      if (ts.isCallExpression(source) && ['data', 'value'].includes(method(source.expression) ?? ''))
+        fail('V3:readonly', n);
+    }
+    if (diagnostic && a && (methodName === 'data' || methodName === 'value')) {
+      const property = key(b);
+      if (
+        ['view', 'doc.defaultView', 'window', 'globalThis', 'self'].includes(normalized(a) ?? '') ||
+        ['Window', 'WindowProxy'].includes(type(a))
+      ) {
+        if (file !== coexist || !property || !peerSignals.has(property)) fail('V3:readonly', n);
+      }
+    }
+    if (
+      (['removeAttributeNS', 'setAttributeNS'].includes(methodName ?? '') && key(b) === 'loading') ||
+      (receiver &&
+        ['bind', 'call', 'apply'].includes(methodName ?? '') &&
+        ['removeAttribute', 'setAttribute', 'toggleAttribute'].includes(method(receiver) ?? '') &&
+        (key(b) === 'loading' ||
+          (methodName === 'apply' &&
+            b &&
+            ts.isArrayLiteralExpression(b) &&
+            key(b.elements[0]) === 'loading')))
+    )
+      fail('V3:avatar-owner', n);
+    if (
+      diagnostic &&
+      ((methodName === 'data' &&
+        ['fetch', 'cookie', 'authorization', 'localStorage', 'indexedDB'].includes(key(b) ?? '')) ||
+        (ts.isCallExpression(expr) &&
+          method(expr.expression) === 'data' &&
+          !(
+            file === coexist &&
+            nameOf(callable(n)) === 'registry' &&
+            (normalized(expr) === "data(extensions,'getExtensionManifest')" ||
+              normalized(expr) === "data(extensions,'findExtension')")
+          )))
+    )
+      fail('V3:readonly', n);
+    if (
+      key(a) === 'loading' &&
+      (['setAttribute', 'removeAttribute', 'toggleAttribute'].includes(methodName ?? '') ||
+        (ts.isCallExpression(expr) && method(expr.expression) === 'bind'))
+    ) {
+      if (file !== avatar) fail('V3:avatar-file', n);
+      const fn = callable(n),
+        remove = methodName === 'removeAttribute',
+        guard = guardsBefore(n);
+      if (
+        !receiver ||
+        receiver.getText() !== 'image' ||
+        type(receiver) !== 'HTMLImageElement' ||
+        nameOf(fn) !== (remove ? 'withdraw' : 'acquire') ||
+        normalized(n) !==
+          (remove ? "image.removeAttribute('loading')" : "image.setAttribute('loading','lazy')") ||
+        ancestor(n, ts.isClassDeclaration)?.name?.text !== 'AvatarTemplate'
+      )
+        fail('V3:avatar-owner', n);
+      if (
+        remove
+          ? normalized(ancestor(n, ts.isIfStatement)?.expression) !==
+              "image&&image.getAttribute('loading')==='lazy'&&!this.lost.has(image)" ||
+            !normalized(fn)?.includes('constimage=this.owner;')
+          : [
+              'this.dead',
+              'this.owner',
+              'this.lost.has(image)',
+              'avatarImage(this.doc)!==image',
+              "image.hasAttribute('loading')",
+              'occupied(this.doc)',
+            ].some((k) => !guard.includes(k))
+      )
+        fail('V3:avatar-live', n);
+    }
     if (
       isMember(expr) &&
       ['bind', 'call', 'apply'].includes(methodName ?? '') &&
@@ -1048,7 +1326,7 @@ function audit(sf: ts.SourceFile, file: string, checker: ts.TypeChecker) {
       ) {
         if (realmSlot(n, a, b)) return;
         const k = key(b);
-        if (methodName === 'get' || methodName === 'getOwnPropertyDescriptor') checkRead(n, k, a);
+        if (methodName === 'get' || methodName === 'getOwnPropertyDescriptor') checkRead(n, k, a, b);
         else {
           if (!k) fail('BOUNDARY:dynamic-key', n);
           assignment(n, a, k, methodName);
@@ -1191,7 +1469,7 @@ function audit(sf: ts.SourceFile, file: string, checker: ts.TypeChecker) {
     }
     if (isMember(n)) {
       const k = access(n);
-      checkRead(n, k, n.expression);
+      checkRead(n, k, n.expression, ts.isElementAccessExpression(n) ? n.argumentExpression : undefined);
       let target: ts.Node = n;
       while (
         ts.isParenthesizedExpression(target.parent) ||
@@ -1223,21 +1501,24 @@ function audit(sf: ts.SourceFile, file: string, checker: ts.TypeChecker) {
       )
         assignment(n, n.expression, k, 'mutation');
     }
-    if (ts.isBindingElement(n)) {
+    if (ts.isBindingElement(n) && (!ui || (ts.isObjectBindingPattern(n.parent) && !n.dotDotDotToken))) {
       const parent = n.parent.parent;
       const obj = ts.isVariableDeclaration(parent) ? parent.initializer : undefined;
       checkRead(
         n,
         n.propertyName ? prop(n.propertyName) : ts.isIdentifier(n.name) ? n.name.text : undefined,
         obj,
+        n.propertyName && ts.isComputedPropertyName(n.propertyName) ? n.propertyName.expression : undefined,
       );
     }
     if (
       ts.isBinaryExpression(n) &&
-      ts.isObjectLiteralExpression(n.left) &&
+      (ts.isObjectLiteralExpression(n.left) || (ui && ts.isArrayLiteralExpression(n.left))) &&
       n.operatorToken.kind === ts.SyntaxKind.EqualsToken
-    )
-      eachProp(n.left, (k) => checkRead(n, k, n.right));
+    ) {
+      if (ui) checkUiPattern(n.left, n.right);
+      else eachProp(n.left, (k) => checkRead(n, k, n.right));
+    }
     if (
       ts.isIdentifier(n) &&
       (!ts.isPropertyAccessExpression(n.parent) || n.parent.expression === n) &&
@@ -1248,7 +1529,11 @@ function audit(sf: ts.SourceFile, file: string, checker: ts.TypeChecker) {
     ) {
       if (['window', 'globalThis', 'self'].includes(n.text)) {
         // Receiver checked at the member or reflective call.
-      } else if (n.text === 'MutationObserver' && ![hub, viewport, roots].includes(file))
+      } else if (
+        n.text === 'MutationObserver' &&
+        ![hub, viewport, roots, peers].includes(file) &&
+        !(file === avatar && ts.isTypeOfExpression(n.parent) && nameOf(callable(n)) === 'refresh')
+      )
         fail('OBSERVE:file', n);
       else checkRead(n, n.text);
     }

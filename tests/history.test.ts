@@ -160,6 +160,19 @@ it('竞争者、重复 show_more 或未知能力均不调用宿主', async () =>
   bad.dispose();
   h.arbiter.destroy();
 });
+it('正式仲裁已确认当前模块未占用，不访问同名弱标志 getter', async () => {
+  const h = history(),
+    get = vi.fn(() => true);
+  Object.defineProperty(document.defaultView!, '__stChatRenderOptimizerLoaded', { get, configurable: true });
+  try {
+    const api = mountHistory({ ...h.port, competing: () => false });
+    expect(get).not.toHaveBeenCalled();
+    api.dispose();
+  } finally {
+    Reflect.deleteProperty(document.defaultView!, '__stChatRenderOptimizerLoaded');
+    h.arbiter.destroy();
+  }
+});
 
 it('向上进入触发带仅预载一页，仍留在带内不连发，正常按钮点击不劫持', async () => {
   const h = history(true);

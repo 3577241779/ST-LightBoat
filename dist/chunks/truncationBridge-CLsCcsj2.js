@@ -1,5 +1,5 @@
 import { v as p } from "./longChatEngine-Feor9ov9.js";
-import { b as E } from "./roots-sY3G9w5n.js";
+import { b as E } from "./roots-C2mPVAqH.js";
 const l = /* @__PURE__ */ new WeakMap();
 function H(n) {
   const i = n.document, c = Symbol();

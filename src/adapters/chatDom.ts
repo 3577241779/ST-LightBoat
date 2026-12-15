@@ -112,6 +112,23 @@ type Binding = { sample: Sample; stop: (() => void) | undefined };
 const budget = 48;
 const marker = 'data-lb-height-src';
 
+// contain-intrinsic-height 需要布局坐标中的内容高度。DOMRect 仅用于判断远近，
+// 它带边框、内边距及祖先缩放，反复写回会使跳过的楼层随滚动增高。
+function intrinsicHeight(node: HTMLElement, style: CSSStyleDeclaration | undefined, box: DOMRect) {
+  const used = style?.height?.endsWith('px') ? Number.parseFloat(style.height) : null;
+  if (used !== null && style?.boxSizing !== 'border-box') return used;
+  const px = (value: string | undefined) => (value ? Number.parseFloat(value) : 0);
+  // auto 未解析时首选未变换的布局盒，独立文档没有布局尺寸时才回退到所提供的矩形。
+  const borderBox = used ?? (node.offsetHeight || box.height);
+  return (
+    borderBox -
+    px(style?.paddingTop) -
+    px(style?.paddingBottom) -
+    px(style?.borderTopWidth) -
+    px(style?.borderBottomWidth)
+  );
+}
+
 export class ChatDom {
   private root: HTMLElement | null = null;
   private observingLayout = false;
@@ -548,9 +565,11 @@ export class ChatDom {
       return { reason: 'unsupportedOrUnknown' };
     const body = row.querySelector<HTMLElement>('.mes_text');
     const doc = this.host.doc;
+    let bodyStyle: CSSStyleDeclaration | undefined;
     const foreign = [row, body].some((el) => {
       if (!el) return false;
       const style = doc.defaultView?.getComputedStyle(el);
+      if (el === body) bodyStyle = style;
       return (
         !!(style?.contain && style.contain !== 'none') ||
         !!(style?.contentVisibility && style.contentVisibility !== 'visible' && !this.ownedCv.has(el)) ||
@@ -594,8 +613,15 @@ export class ChatDom {
     let value = this.heights.lookup(message, target, box.width, this.version, revision);
     const validBox =
       Number.isFinite(box.height) && box.height > 0 && Number.isFinite(box.width) && box.width > 0;
-    if (measured && !far && !this.ownedCv.has(target) && validBox) {
-      value = box.height;
+    const calibrate = measured && !far && !this.ownedCv.has(target);
+    const height = validBox
+      ? calibrate || value === null
+        ? intrinsicHeight(target, bodyStyle, box)
+        : value
+      : 0;
+    const usable = Number.isFinite(height) && height > 0;
+    if (calibrate && usable) {
+      value = height;
       this.heights.put(message, {
         node: target,
         swipeKey: message.swipe_id,
@@ -606,9 +632,8 @@ export class ChatDom {
         revision,
       });
     }
-    const height = validBox ? (value ?? box.height) : null;
     const source = value !== null ? 'measured' : 'estimated';
-    const reduce = far && height !== null;
+    const reduce = far && usable;
     return {
       ...base,
       heightSource: source,

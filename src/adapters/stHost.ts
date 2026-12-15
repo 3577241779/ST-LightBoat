@@ -1,4 +1,12 @@
 import { chatRoot, uniqueElement } from './st/roots';
+import {
+  matchesProfile,
+  parseProfile,
+  profileKey,
+  snapshotProfile,
+  type ProfileSnapshot,
+  type ProfileEntry,
+} from '../kernel/profileV3';
 import type { NextPreferences } from '../types/perfPorts';
 import { nextKey, parseNext } from '../kernel/config';
 import type {
@@ -47,6 +55,7 @@ export interface HostContext {
   chatId?: string;
   swipe?: { state: () => unknown };
   powerUserSettings?: {
+    custom_css?: unknown;
     chat_truncation?: unknown;
     waifuMode?: unknown;
     auto_scroll_chat_to_bottom?: unknown;
@@ -82,6 +91,8 @@ export interface Activity {
 }
 export type HostEvent = 'loaded' | 'session' | 'messages' | 'start' | 'end' | 'account' | 'layout';
 export interface HostBindings {
+  extensions?: unknown;
+  overviewRegex?: () => unknown;
   getContext: () => HostContext;
   chatElement?: () => unknown;
   processor?: () => unknown;
@@ -241,7 +252,14 @@ export function accountIdentity(b: HostBindings): AccountIdentity {
       return { status: 'single_user_verified', accountKey: 'single' as VerifiedAccountKey };
     if (raw?.accountsEnabled === true) {
       const h = raw.currentUser?.handle;
-      if (typeof h === 'string' && h.trim() && h !== 'default-user')
+      if (
+        typeof h === 'string' &&
+        h &&
+        h.length <= 250 &&
+        h === h.trim() &&
+        !/[\r\n]/.test(h) &&
+        h !== 'default-user'
+      )
         return { status: 'multi_user_verified', accountKey: ('multi:' + h) as VerifiedAccountKey };
       return {
         status: 'unknown',
@@ -502,6 +520,21 @@ function watchLoads(
 // 失败的保存即使先于后继写入回执，也不能成为后继的回滚基线。
 // 键由本扩展创建，无常驻配置/账户索引。仅未决后继引用旧对象时保留。
 const rejectedNext = new WeakMap<object, unknown>();
+// A remount must never use a tentative write as a confirmed rollback baseline.
+const writingProfile = new WeakMap<object, () => void>();
+const overviewEvents = [
+  'GENERATION_STARTED',
+  'WORLDINFO_ENTRIES_LOADED',
+  'WORLD_INFO_ACTIVATED',
+  'GENERATION_ENDED',
+  'GENERATION_STOPPED',
+] as const;
+const peerEvents = [
+  'APP_READY',
+  'SETTINGS_UPDATED',
+  'EXTENSIONS_FIRST_LOAD',
+  'EXTENSION_SETTINGS_LOADED',
+] as const;
 const telemetryEvents = [
   'GENERATION_STARTED',
   'STREAM_TOKEN_RECEIVED',
@@ -527,6 +560,83 @@ export class StHost {
   }
   context(): HostContext {
     return attempt(() => this.bindings.getContext(), {});
+  }
+  get extensions() {
+    return this.bindings.extensions;
+  }
+  overviewRegex() {
+    return attempt(() => this.bindings.overviewRegex?.(), undefined);
+  }
+  profileSnapshot() {
+    return attempt(() => {
+      const bag = this.context().extensionSettings;
+      return bag && !writingProfile.has(bag) ? snapshotProfile(bag) : null;
+    }, null);
+  }
+  private pendingProfile: (() => void) | null = null;
+  cancelProfile() {
+    this.pendingProfile?.();
+  }
+  async saveProfile(
+    previous: ProfileSnapshot,
+    entry: ProfileEntry,
+    current: () => boolean,
+    onProposed: (snapshot: ProfileSnapshot) => void,
+  ): Promise<ProfileSnapshot | 'rejected' | 'conflict'> {
+    const ctx = this.context(),
+      bag = ctx.extensionSettings;
+    const allowed = () => {
+      const s = this.settings();
+      return (
+        current() &&
+        this.context().extensionSettings === bag &&
+        accountKey(this.account()) === entry.accountKey &&
+        s.status === 'known_writable' &&
+        !s.preferences.persistedSafeMode &&
+        !!this.nextSettings()
+      );
+    };
+    if (!bag || writingProfile.has(bag) || !allowed() || !matchesProfile(previous, bag)) return 'conflict';
+    const save: unknown = Object.getOwnPropertyDescriptor(ctx, 'saveSettingsDebounced')?.value;
+    if (typeof save !== 'function') return 'rejected';
+    const data = previous.value;
+    const mine = parseProfile({
+      schemaVersion: 3,
+      revision: data.revision + 1,
+      accounts: [...data.accounts.filter((a) => a.accountKey !== entry.accountKey), entry],
+    });
+    if (!mine) return 'rejected';
+    const proposed = { bag, ref: mine, value: parseProfile(mine)!, existing: true };
+    const owned = () => writingProfile.get(bag) === rollback && matchesProfile(proposed, bag);
+    const rollback = () => {
+      if (writingProfile.get(bag) !== rollback) return;
+      try {
+        if (owned()) {
+          if (previous.ref === undefined) delete bag[profileKey];
+          else bag[profileKey] = previous.ref;
+        }
+      } finally {
+        writingProfile.delete(bag);
+        this.pendingProfile = null;
+      }
+    };
+    try {
+      writingProfile.set(bag, rollback);
+      this.pendingProfile = rollback;
+      onProposed(proposed);
+      bag[profileKey] = mine;
+      if (!owned() || !allowed()) return 'conflict';
+      const accepted: unknown = await save.call(ctx);
+      if (!owned() || !allowed()) return 'conflict';
+      if (accepted === false) return 'rejected';
+      writingProfile.delete(bag);
+      this.pendingProfile = null;
+      return proposed;
+    } catch {
+      return owned() ? 'rejected' : 'conflict';
+    } finally {
+      attempt(rollback, undefined);
+    }
   }
   account() {
     return accountIdentity(this.bindings);
@@ -659,26 +769,33 @@ export class StHost {
       return bag ? parseNext(bag[nextKey]) : null;
     }, null);
   }
-  async saveNext(next: NextPreferences): Promise<boolean> {
+  async saveNext(next: NextPreferences, current: () => boolean = () => true): Promise<boolean> {
     const ctx = this.context(),
       bag = ctx.extensionSettings;
     if (!bag || !ctx.saveSettingsDebounced || !accountKey(this.account())) return false;
     const mine = parseNext(next);
     if (!mine) return false;
+    const ownsNext = () =>
+      bag[nextKey] === mine &&
+      Reflect.ownKeys(mine).length === Object.keys(next).length &&
+      Object.entries(next).every(
+        ([key, value]) => Object.getOwnPropertyDescriptor(mine, key)?.value === value,
+      );
     try {
       const previous = bag[nextKey];
       const base = this.settings();
       if (!parseNext(previous) || base.status !== 'known_writable' || base.preferences.persistedSafeMode)
         return false;
+      if (!current()) return false;
       bag[nextKey] = mine;
       try {
-        if ((await ctx.saveSettingsDebounced()) === false) throw Error();
-        return bag[nextKey] === mine;
+        if ((await ctx.saveSettingsDebounced()) === false || !current()) throw Error();
+        return ownsNext() && this.context().extensionSettings === bag;
       } catch {
         let prior = previous;
         while (prior && typeof prior === 'object' && rejectedNext.has(prior)) prior = rejectedNext.get(prior);
         rejectedNext.set(mine, prior);
-        if (bag[nextKey] === mine) {
+        if (ownsNext()) {
           if (prior === undefined) delete bag[nextKey];
           else bag[nextKey] = prior;
         }
@@ -853,11 +970,24 @@ export class StHost {
   }
   /** 独立开关，不让 token 事件触发聊天重扫。订阅不返回可替换宿主载荷的值。 */
   observeTelemetry(receive: (event: TelemetryEvent, args: readonly unknown[]) => void) {
+    return this.observeEvents(telemetryEvents, receive, true);
+  }
+  observeOverview(receive: (event: (typeof overviewEvents)[number], args: readonly unknown[]) => void) {
+    return this.observeEvents(overviewEvents, receive);
+  }
+  observePeers(receive: () => void) {
+    return this.observeEvents(peerEvents, receive);
+  }
+  private observeEvents<T extends string>(
+    events: readonly T[],
+    receive: (event: T, args: readonly unknown[]) => void,
+    requireGeneration = false,
+  ) {
     const { eventSource: bus, eventTypes: types } = this.context();
     if (
       !bus ||
-      !types?.['GENERATION_STARTED'] ||
-      !types['GENERATION_ENDED'] ||
+      !types ||
+      (requireGeneration && (!types['GENERATION_STARTED'] || !types['GENERATION_ENDED'])) ||
       typeof bus.on !== 'function' ||
       typeof bus.removeListener !== 'function'
     )
@@ -869,7 +999,7 @@ export class StHost {
       disposeAll(off);
     };
     try {
-      for (const event of telemetryEvents) {
+      for (const event of events) {
         const name = types[event];
         if (!name) continue;
         const handler = (...args: unknown[]) => {

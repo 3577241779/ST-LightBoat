@@ -17,6 +17,7 @@ import { moduleIds, reasonFor, requested, type Capabilities } from '../kernel/ca
 import { ModuleRegistry, type ModuleDefinition } from '../kernel/moduleRegistry';
 import { feature, keep, nextDefaults, preset, theme } from '../kernel/config';
 import { done, fail, attempt } from '../kernel/results';
+import { enableOne, overlay, type Candidate, type Blocks } from './capabilityPolicy';
 
 const idle: PerfModuleState = { requested: false, phase: 'off', reason: null };
 const empty = {
@@ -44,6 +45,7 @@ export function performanceService(
   arbiter: ScrollViewportArbiter,
   current: () => boolean,
   publish: () => void,
+  checkOwners: () => void,
 ) {
   const doc = host.doc;
   const account = accountKey(host.account());
@@ -64,6 +66,9 @@ export function performanceService(
     effects: idle,
   };
   let details: Detail = empty;
+  let trial: { id: Candidate; same: () => boolean; saving: boolean } | null = null;
+  let blocks: Blocks = {};
+  let effective = prefs;
   const handles: Partial<Handles> = {};
   const stamps = new Map<ModuleId, Stamp>();
   let previousRoot: HTMLElement | null = null;
@@ -124,7 +129,8 @@ export function performanceService(
           document: doc,
           root: single,
           canLoad: () => host.canPrepend(),
-          auto: prefs.autoHistory,
+          competing: () => !!blocks.autoHistory,
+          auto: effective.autoHistory,
           pageSize: () => {
             const t = host.truncation();
             return t.status === 'paginated' ? Math.min(t.count, 1000) : 30;
@@ -187,7 +193,7 @@ export function performanceService(
           root,
           hub,
           generating,
-          foldCode: prefs.foldCode,
+          foldCode: effective.foldCode,
           reduceBlur: prefs.reduceBlur,
           reduceShadows: prefs.reduceShadows,
         }),
@@ -215,9 +221,7 @@ export function performanceService(
       loaded: host.loaded(),
       mounted: !!active,
       unique: !!single(),
-      competing:
-        !!active?.querySelector('.bai-bai-toolkit-long-chat-bottom-anchor') ||
-        !!(doc.defaultView && Reflect.get(doc.defaultView, '__stChatRenderOptimizerLoaded')),
+      competing: !!active?.querySelector('.bai-bai-toolkit-long-chat-bottom-anchor'),
       history: !!host.more,
       stream:
         !!ctx.eventSource &&
@@ -228,7 +232,11 @@ export function performanceService(
   }
   function refresh(reset: readonly ModuleId[] = []) {
     if (stopped || !current()) return Promise.resolve();
-    const wants = requested(prefs, manual, manage);
+    if (trial && !trial.same()) trial = null;
+    const prior = effective;
+    effective = overlay(prefs, trial?.id ?? null, blocks);
+    if (prior.foldCode !== effective.foldCode) reset = [...reset, 'effects'];
+    const wants = requested(effective, manual, manage);
     const enabled = moduleIds.some((id) => wants[id]);
     const facts = enabled ? capabilities() : null;
     const mounted = enabled ? root() : null;
@@ -236,7 +244,8 @@ export function performanceService(
     previousRoot = mounted;
     for (const id of moduleIds) {
       const failed = registry.phase(id) === 'faulted' ? modules[id].reason : null;
-      const reason = wants[id] && facts ? reasonFor(id, facts) : null;
+      const conflict = !!blocks.autoHistory && (id === 'history' || id === 'truncation');
+      const reason = wants[id] && facts ? (conflict ? 'owner_conflict' : reasonFor(id, facts)) : null;
       updateModule(id, {
         requested: wants[id],
         phase: registry.phase(id),
@@ -263,6 +272,7 @@ export function performanceService(
     return registry.reconcile(stamps);
   }
   function canRequest() {
+    checkOwners();
     const base = host.settings();
     return (
       alive() &&
@@ -277,6 +287,8 @@ export function performanceService(
   async function update(next: NextPreferences): Promise<ActionResult> {
     if (!current() || stopped) return stale();
     if (!canRequest()) return fail('config', 'access_denied');
+    if (trial?.saving) return fail('fluidity', 'busy');
+    if (trial && next[trial.id]) return fail('fluidity', 'busy');
     const prior = prefs;
     const resets: ModuleId[] = [];
     if (prior.autoHistory !== next.autoHistory) resets.push('history');
@@ -426,8 +438,8 @@ export function performanceService(
       if (!alive() || rev !== limitRev) return stale();
       publish();
       if (ok) return done;
-      if (reason === 'external' || reason === 'owner_conflict') return fail('fluidity','ownership_conflict');
-      return reason === 'host_error' ? fail('fluidity','restore_failed') : denied();
+      if (reason === 'external' || reason === 'owner_conflict') return fail('fluidity', 'ownership_conflict');
+      return reason === 'host_error' ? fail('fluidity', 'restore_failed') : denied();
     },
     followChat() {
       if (!alive() || !canRequest()) return stale();
@@ -439,12 +451,95 @@ export function performanceService(
     snapshot,
     actions,
     refresh,
+    get trial() {
+      return trial?.id ?? null;
+    },
+    get keeping() {
+      return !!trial?.saving;
+    },
+    async startTrial(id: Candidate) {
+      if (trial || prefs[id] || !canRequest() || !host.loaded()) return denied();
+      const mine = { id, same: host.sessionGuard(), saving: false };
+      trial = mine;
+      await refresh();
+      if (!alive() || trial !== mine || !mine.same()) {
+        if (trial === mine) {
+          trial = null;
+          void refresh();
+          publish();
+        }
+        return stale();
+      }
+      const module = id === 'foldCode' ? 'effects' : id === 'coverCards' ? 'cards' : 'stream';
+      if (modules[module].phase !== 'active' || (id === 'foldCode' && blocks.foldCode)) {
+        trial = null;
+        void refresh();
+        publish();
+        return denied();
+      }
+      publish();
+      return done;
+    },
+    async revertTrial(id: Candidate) {
+      if (!alive() || trial?.id !== id) return stale();
+      if (trial.saving) return fail('fluidity', 'busy');
+      trial = null;
+      await refresh();
+      publish();
+      return done;
+    },
+    async keepTrial(id: Candidate) {
+      const mine = trial;
+      if (!mine || mine.id !== id || !canRequest()) return stale();
+      if (mine.saving) return fail('fluidity', 'busy');
+      if (!mine.same()) {
+        trial = null;
+        void refresh();
+        publish();
+        return stale();
+      }
+      const prior = host.nextSettings();
+      if (!prior || Object.keys(prefs).some((k) => Reflect.get(prior, k) !== Reflect.get(prefs, k)))
+        return fail('config', 'ownership_conflict');
+      const next = Object.freeze(enableOne(prefs, id));
+      mine.saving = true;
+      const valid = () => alive() && mine === trial && mine.same();
+      const saving = host.saveNext(next, valid);
+      publish();
+      const saved = await saving;
+      if (!valid()) {
+        if (mine === trial) {
+          trial = null;
+          void refresh();
+          publish();
+        }
+        return stale();
+      }
+      mine.saving = false;
+      if (!saved) {
+        publish();
+        return fail('config', 'access_denied');
+      }
+      ++configRev;
+      prefs = next;
+      trial = null;
+      status = 'save_requested_debounced';
+      await refresh();
+      publish();
+      return done;
+    },
+    setBlocks(next: Blocks) {
+      blocks = next;
+      if (trial?.id === 'foldCode' && next.foldCode) trial = null;
+      void refresh();
+    },
     refreshRendering() {
       if (!alive()) return;
       attempt(() => handles.cards?.refresh(), undefined);
       attempt(() => handles.effects?.refresh(), undefined);
     },
     onSession() {
+      trial = null;
       ++requestSerial;
       details = { ...details, history: empty.history };
       arbiter.invalidate();
@@ -453,6 +548,10 @@ export function performanceService(
     async reset() {
       if (!alive()) return stale();
       if (applying) return fail('fluidity', 'busy');
+      if (trial) {
+        trial = null;
+        await refresh();
+      }
       const receipt = manage ? await actions.releaseHostTruncation() : done;
       if (!alive() || manage || (!receipt.ok && receipt.error.code === 'stale_expired')) return stale();
       // 两份结果分别保存在 truncation 和 persistenceStatus；优先返回不可丢失的归还失败。
@@ -460,6 +559,7 @@ export function performanceService(
       return receipt.ok ? saved : receipt;
     },
     destroy() {
+      trial = null;
       stopped = true;
       stamps.clear();
       void registry.destroy();

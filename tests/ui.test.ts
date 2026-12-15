@@ -7,6 +7,7 @@ import {
   DARK_THEME,
   HIGH_CONTRAST_THEME,
   LIGHT_THEME,
+  resolveChameleonTheme,
   verifyThemeContrast,
   WARM_THEME,
 } from '../src/ui/themeChameleon';
@@ -14,6 +15,7 @@ import {
   contrastRatio,
   measureViewport,
   parseCssColor,
+  resolveCommandPaletteEligible,
   resolveHostTheme,
   resolveLayoutMode,
   subscribeViewport,
@@ -532,7 +534,7 @@ describe('Shadow DOM 焦点恢复、三版跨修订手势、迟到 IME 与四页
       .click();
     await flush(30);
     expect(shadow.getElementById('lb-font-library')!.querySelector('[role="alert"]')).toBeNull();
-    expect(shadow.getElementById('lb-font-library')!.textContent).toContain('已从本机字体库删除该字体');
+    expect(shadow.getElementById('lb-font-library')!.textContent).toContain('已从我的字体库删除该字体');
 
     // 确认普通好文件测试 helper 仍可用
     expect(font('ok').name).toBe('ok.woff2');
@@ -795,6 +797,9 @@ describe('设置卡直通、魔棒单项降级与启动前冻结中止', () => {
     const hostEl = document.getElementById('st-lightboat-modal-host')!;
     const shadow = hostEl.shadowRoot!;
 
+    shadow.getElementById('lb-tab-fluidity')!.click();
+    await flush(20);
+
     Array.from(shadow.querySelectorAll<HTMLButtonElement>('.lb-preset-card'))
       .find((b) => b.textContent?.includes('极速'))!
       .click();
@@ -951,6 +956,8 @@ describe('设置卡直通、魔棒单项降级与启动前冻结中止', () => {
     const shadow = document.getElementById('st-lightboat-modal-host')!.shadowRoot!;
 
     // P1-04（2）：异步切档期按钮用 aria-disabled 不失焦（焦点停留在点击的按钮上而非 BODY）
+    shadow.getElementById('lb-tab-fluidity')!.click();
+    await flush(20);
     const slowSave = deferred<void>();
     f.ctx.saveSettingsDebounced = () => slowSave.promise;
     const aggressiveBtn = Array.from(shadow.querySelectorAll<HTMLButtonElement>('.lb-preset-card')).find(
@@ -1001,7 +1008,7 @@ describe('设置卡直通、魔棒单项降级与启动前冻结中止', () => {
     c.destroy();
   });
 
-  it('11.14 v0.3.0 UI 回归：Tab 2 钉选/自动步进授权/解藏预览 + Tab 4 回收站预览与切页废票', async () => {
+  it('11.14 v0.3.0 UI 回归：Tab 2 钉选/自动藏楼授权/解藏预览 + Tab 4 回收站预览与切页废票', async () => {
     vi.stubGlobal('crypto', webcrypto);
     localStorage.setItem('old_plugin_cache_v1', 'cached-payload-secret');
     localStorage.setItem('st_lightboat', '{"schemaVersion":1}');
@@ -1014,7 +1021,7 @@ describe('设置卡直通、魔棒单项降级与启动前冻结中止', () => {
       await flush(25);
       const shadow = document.getElementById('st-lightboat-modal-host')!.shadowRoot!;
 
-      // 1. Tab 2：钉选可见楼层 -> 显示 📌 已钉选，再点「开启本聊自动步进…」弹出显式授权框并确认
+      // 1. Tab 2：钉选可见楼层 -> 显示 📌 已钉选，再点「开启本聊自动藏楼…」弹出显式授权框并确认
       shadow.getElementById('lb-tab-context')!.click();
       await flush(25);
 
@@ -1027,11 +1034,11 @@ describe('设置卡直通、魔棒单项降级与启动前冻结中止', () => {
       expect(shadow.getElementById('lb-panel-context')!.textContent).toContain('📌 已钉选');
 
       const autoBtn = Array.from(shadow.querySelectorAll<HTMLButtonElement>('#lb-panel-context button')).find(
-        (b) => b.textContent?.includes('开启本聊自动步进'),
+        (b) => b.textContent?.includes('开启本聊自动藏楼'),
       )!;
       autoBtn.click();
       await flush(20);
-      expect(shadow.querySelector('.lb-dialog')?.textContent).toContain('显式授权本聊开启自动步进藏楼');
+      expect(shadow.querySelector('.lb-dialog')?.textContent).toContain('确认开启本聊自动藏楼');
       Array.from(shadow.querySelectorAll<HTMLButtonElement>('.lb-dialog button'))
         .find((b) => b.textContent?.includes('我已了解，授权开启'))!
         .click();
@@ -1078,9 +1085,11 @@ describe('设置卡直通、魔棒单项降级与启动前冻结中止', () => {
       )!;
       expect(recycleBtn.disabled).toBe(false);
       recycleBtn.click();
-      await flush(25);
-
-      expect(state(c).cleaner.preview?.kind).toBe('recycle');
+      await vi.waitFor(() => {
+        expect(state(c).cleaner.preview?.kind).toBe('recycle');
+        expect(state(c).cleaner.busy).toBe(false);
+      });
+      await flush(20);
       expect(shadow.querySelector('[role="alertdialog"]')?.textContent).toContain('old_plugin_cache_v1');
 
       shadow
@@ -1136,13 +1145,13 @@ describe('设置卡直通、魔棒单项降级与启动前冻结中止', () => {
     await flush(25);
 
     const typoPanel = shadow.getElementById('lb-panel-typography')!;
-    expect(typoPanel.textContent).toContain('字形证据：未测');
+    expect(typoPanel.textContent).toContain('字体状态：未检测');
     typoPanel.querySelector<HTMLButtonElement>('button[role="switch"][aria-label="启用安心字体"]')!.click();
     await flush(25);
     expect(state(c).typography.userEnabled).toBe(true);
 
     const dialogueCb = Array.from(typoPanel.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')).find((el) =>
-      el.parentElement?.textContent?.includes('L3 对话引号'),
+      el.parentElement?.textContent?.includes('对话（引号内文字）'),
     )!;
     dialogueCb.click();
     await flush(25);
@@ -1164,12 +1173,15 @@ describe('设置卡直通、魔棒单项降级与启动前冻结中止', () => {
     await flush(15);
     expect(shadow.getElementById('lb-palette-input')).toBeNull();
 
-    // 3. Tab 5：默认双开关均为关且 window.fetch 未被修改；开启后观测到完整轮次并支持清空，关闭流量后原引用完整归还
-    shadow.getElementById('lb-tab-telemetry')!.click();
+    // 3. 总览页「高级诊断」折叠区：展开不自动开启遥测或流量；开启后观测完整轮次，关闭流量后原引用完整归还
+    shadow.getElementById('lb-tab-overview')!.click();
     await flush(25);
-    const telePanel = shadow.getElementById('lb-panel-telemetry')!;
-    const teleSwitch = telePanel.querySelector<HTMLButtonElement>('button[role="switch"][aria-label="启用生成与 Prompt 遥测"]')!;
-    const trafficSwitch = telePanel.querySelector<HTMLButtonElement>('button[role="switch"][aria-label="启用流量元数据透视"]')!;
+    const advDetails = shadow.getElementById('lb-overview-advanced') as HTMLDetailsElement;
+    expect(advDetails).not.toBeNull();
+    advDetails.querySelector('summary')!.click();
+    await flush(20);
+    const teleSwitch = advDetails.querySelector<HTMLButtonElement>('button[role="switch"][aria-label="开启生成速度与提示词统计"]')!;
+    const trafficSwitch = advDetails.querySelector<HTMLButtonElement>('button[role="switch"][aria-label="开启请求记录"]')!;
     expect(teleSwitch.getAttribute('aria-checked')).toBe('false');
     expect(trafficSwitch.getAttribute('aria-checked')).toBe('false');
     expect(window.fetch).toBe(origFetch);
@@ -1184,7 +1196,7 @@ describe('设置卡直通、魔棒单项降级与启动前冻结中止', () => {
     emit('GENERATION_ENDED', 1);
     await flush(25);
     expect(state(c).telemetry.rounds.length).toBe(1);
-    expect(telePanel.textContent).toContain('已记录 1 / 20 轮');
+    expect(advDetails.textContent).toContain('已记录 1 / 20 轮');
 
     trafficSwitch.click();
     await flush(20);
@@ -1212,5 +1224,489 @@ describe('设置卡直通、魔棒单项降级与启动前冻结中止', () => {
 
     panel.destroy();
     c.destroy();
+  });
+
+  it('11.16 v0.5.0-rc A6 总览主流程：5 Tab 首屏、原生头像模板真借用与释放、保存降级重试、单主按钮与默认撤销守卫', async () => {
+    // JSDOM 无原生 img.loading 属性，补齐分离探测节点支持以便验证原生模板真借用
+    const createEl = document.createElement.bind(document);
+    vi.spyOn(document, 'createElement').mockImplementation((name: string, opts?: ElementCreationOptions) => {
+      const node = createEl(name, opts);
+      return name === 'img' ? Object.assign(node, { loading: 'eager' }) : node;
+    });
+    // 构造符合 ST 1.19.1 原生条件的唯一模板节点，验证真实借用与释放
+    const wrapper = document.createElement('div');
+    wrapper.setAttribute('name', 'templatesAndPopupsWrapper');
+    const tpl = document.createElement('div');
+    tpl.id = 'character_template';
+    tpl.className = 'template_element';
+    tpl.innerHTML = '<div class="character_select entity_block" chid=""><div class="avatar"><img src="" /></div></div>';
+    wrapper.appendChild(tpl);
+    document.body.appendChild(wrapper);
+    const tplImg = tpl.querySelector<HTMLImageElement>('img')!;
+
+    const f = fixture();
+    let failSave = true;
+    f.ctx.saveSettingsDebounced = () => {
+      if (failSave) throw new Error('save rejected');
+    };
+    const c = f.create({ document });
+    const origFetch = window.fetch;
+
+    const panel = createShadowPanelHost(c, window, document);
+    try {
+      panel.open();
+      await flush(40);
+      const shadow = document.getElementById('st-lightboat-modal-host')!.shadowRoot!;
+
+      // 1. 默认落在「总览」，5 Tab 顺序严格为 总览/流畅/藏楼/阅读/存储，独立遥测 Tab 已移除
+      const tabs = Array.from(shadow.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+      expect(tabs.map((t) => t.id)).toEqual([
+        'lb-tab-overview',
+        'lb-tab-fluidity',
+        'lb-tab-context',
+        'lb-tab-typography',
+        'lb-tab-cleaner',
+      ]);
+      expect(tabs.map((t) => t.textContent?.trim())).toEqual(['总览', '流畅', '藏楼', '阅读', '存储']);
+      expect(shadow.getElementById('lb-tab-telemetry')).toBeNull();
+      expect(shadow.getElementById('lb-tab-overview')?.getAttribute('aria-selected')).toBe('true');
+
+      // 2. 首装仅保留 1 颗「开启头像按需加载」主按钮；未生效时不显示「关闭本次默认优化」
+      const overviewPanel = shadow.getElementById('lb-panel-overview')!;
+      expect(overviewPanel.textContent).toContain('数据不足');
+      expect(overviewPanel.textContent).not.toContain('/ 5 MB');
+      expect(overviewPanel.querySelectorAll('[role="listitem"]').length).toBe(8);
+      const metrics = overviewPanel.querySelectorAll('[role="listitem"]');
+      expect(metrics[3]?.textContent).toContain('激活：未知');
+      expect(metrics[5]?.textContent).toContain('未扫描');
+      expect(metrics[0]?.querySelector('button[data-variant="primary"]')).toBeNull();
+      const openAvatarButtons = Array.from(overviewPanel.querySelectorAll<HTMLButtonElement>('button')).filter(
+        (b) => b.textContent?.trim() === '开启头像按需加载',
+      );
+      expect(openAvatarButtons.length).toBe(1);
+      expect(overviewPanel.textContent).not.toContain('关闭本次默认优化');
+      expect(tplImg.getAttribute('loading')).toBeNull();
+
+      // 3. 点击开启 -> 原生模板真实写入 loading="lazy" 且 avatar.effective === true；保存失败时显示「重试保存」
+      openAvatarButtons[0]!.click();
+      await flush(30);
+      expect(state(c).profileStatus.avatarPolicy).toBe('on');
+      expect(state(c).profileStatus.avatar.effective).toBe(true);
+      expect(tplImg.getAttribute('loading')).toBe('lazy');
+      expect(state(c).profileStatus.persistence).toBe('page_only');
+      expect(overviewPanel.textContent).toContain('重试保存');
+      // 手动开启（policy === 'on'）绝不误显示「关闭本次默认优化」
+      expect(overviewPanel.textContent).not.toContain('关闭本次默认优化');
+
+      // 4. 恢复保存可用，在「阅读」页点「重试保存」恢复持久化状态
+      failSave = false;
+      shadow.getElementById('lb-tab-typography')!.click();
+      await flush(25);
+      const typoPanel = shadow.getElementById('lb-panel-typography')!;
+      expect(typoPanel.textContent).toContain('仅本页生效');
+      const retryBtn = Array.from(typoPanel.querySelectorAll<HTMLButtonElement>('button')).find(
+        (b) => b.textContent?.trim() === '重试保存',
+      )!;
+      retryBtn.click();
+      await flush(30);
+      expect(state(c).profileStatus.persistence).toBe('requested');
+
+      // 5. 命令面板「展开总览『高级诊断』」深链回总览并展开、滚动并聚焦摘要，但不自动开启遥测或改写 window.fetch
+      const closeBtn = shadow.querySelector<HTMLButtonElement>('button[aria-label="关闭轻舟面板"]')!;
+      closeBtn.focus();
+      closeBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true, composed: true }));
+      await flush(20);
+      const paletteInput = shadow.getElementById('lb-palette-input') as HTMLInputElement;
+      expect(paletteInput).not.toBeNull();
+      paletteInput.value = '高级诊断';
+      paletteInput.dispatchEvent(new Event('input', { bubbles: true }));
+      await flush(15);
+      paletteInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, composed: true }));
+      await flush(40);
+      expect(shadow.getElementById('lb-tab-overview')?.getAttribute('aria-selected')).toBe('true');
+      const advDetails = shadow.getElementById('lb-overview-advanced') as HTMLDetailsElement;
+      expect(advDetails.open).toBe(true);
+      expect(shadow.activeElement).toBe(advDetails.querySelector('summary'));
+      expect(state(c).telemetry.enabled).toBe(false);
+      expect(state(c).telemetry.trafficEnabled).toBe(false);
+      expect(window.fetch).toBe(origFetch);
+
+      // 手动切回总览不得重放上一条命令、把焦点吸回页底。
+      shadow.getElementById('lb-tab-fluidity')!.click();
+      await flush(35);
+      const overviewTab = shadow.getElementById('lb-tab-overview')!;
+      overviewTab.focus();
+      overviewTab.click();
+      await flush(60);
+      expect(shadow.activeElement).toBe(overviewTab);
+
+      // 6. 关闭头像按需加载 -> 释放原生模板 loading 属性且 effective 回到 false
+      const closeAvatarBtn = Array.from(shadow.getElementById('lb-panel-overview')!.querySelectorAll<HTMLButtonElement>('button')).find(
+        (b) => b.textContent?.trim() === '关闭头像按需加载',
+      )!;
+      closeAvatarBtn.click();
+      await flush(30);
+      expect(state(c).profileStatus.avatarPolicy).toBe('off');
+      expect(state(c).profileStatus.avatar.effective).toBe(false);
+      expect(tplImg.getAttribute('loading')).toBeNull();
+    } finally {
+      panel.destroy();
+      c.destroy();
+      wrapper.remove();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('11.17 P1-02 命令面板关闭按钮 Enter 不误执行首条命令，且 IME/长按 Enter 被拦截', async () => {
+    const f = fixture();
+    let saves = 0;
+    f.ctx.saveSettingsDebounced = () => {
+      saves += 1;
+    };
+    const c = f.create({ document });
+    const panel = createShadowPanelHost(c, window, document);
+    panel.open();
+    await flush(25);
+    const shadow = document.getElementById('st-lightboat-modal-host')!.shadowRoot!;
+
+    const openViaShortcut = async () => {
+      const closeBtn = shadow.querySelector<HTMLButtonElement>('button[aria-label="关闭轻舟面板"]')!;
+      closeBtn.focus();
+      closeBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true, composed: true }));
+      await flush(20);
+    };
+
+    // 1. 搜「极速」后焦点移至右上角关闭按钮并按 Enter + 原生激活，必须 0 偏好写入且档位不变
+    await openViaShortcut();
+    const input1 = shadow.getElementById('lb-palette-input') as HTMLInputElement;
+    input1.value = '极速';
+    input1.dispatchEvent(new Event('input', { bubbles: true }));
+    await flush(15);
+    const beforePreset = state(c).fluidity.perf.preferences.perfPreset;
+    const beforeFold = state(c).fluidity.perf.preferences.foldCode;
+    const paletteClose = shadow.querySelector<HTMLButtonElement>('button[aria-label="关闭快捷命令面板"]')!;
+    paletteClose.focus();
+    const ev = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, composed: true, cancelable: true });
+    paletteClose.dispatchEvent(ev);
+    expect(ev.defaultPrevented).toBe(false);
+    paletteClose.click();
+    await flush(25);
+    expect(shadow.getElementById('lb-palette-input')).toBeNull();
+    expect(state(c).fluidity.perf.preferences.perfPreset).toBe(beforePreset);
+    expect(state(c).fluidity.perf.preferences.foldCode).toBe(beforeFold);
+    expect(saves).toBe(0);
+
+    // 2. 搜索框组合输入态（IME）和长按 repeat Enter 不得执行命令
+    await openViaShortcut();
+    const input2 = shadow.getElementById('lb-palette-input') as HTMLInputElement;
+    input2.value = '极速';
+    input2.dispatchEvent(new Event('input', { bubbles: true }));
+    await flush(15);
+    input2.dispatchEvent(new Event('compositionstart', { bubbles: true }));
+    input2.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, composed: true }));
+    await flush(15);
+    expect(shadow.getElementById('lb-palette-input')).not.toBeNull();
+    expect(state(c).fluidity.perf.preferences.perfPreset).toBe(beforePreset);
+    input2.dispatchEvent(new Event('compositionend', { bubbles: true }));
+    input2.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, composed: true }));
+    await flush(15);
+    expect(shadow.getElementById('lb-palette-input')).not.toBeNull();
+    expect(state(c).fluidity.perf.preferences.perfPreset).toBe(beforePreset);
+
+    panel.destroy();
+    c.destroy();
+  });
+
+  it('11.18 P1-03/04 缩窄即时解冻主面板且回宽不复活；按钮旁路、dialog[open] 与 844×390 横屏触屏均被拦截', async () => {
+    // 准入谓词边界断言
+    expect(resolveCommandPaletteEligible(1280, 800)).toBe(true);
+    expect(resolveCommandPaletteEligible(844, 390)).toBe(false);
+    expect(resolveCommandPaletteEligible(820, 780)).toBe(false);
+    expect(resolveCommandPaletteEligible(1280, 800, { coarsePointer: true, canHover: false, anyFinePointer: false })).toBe(false);
+    expect(resolveCommandPaletteEligible(1280, 800, { coarsePointer: true, canHover: true, anyFinePointer: true })).toBe(true);
+
+    const prevW = window.innerWidth;
+    const prevH = window.innerHeight;
+    const setViewport = async (w: number, h: number) => {
+      Object.defineProperty(window, 'innerWidth', { value: w, configurable: true });
+      Object.defineProperty(window, 'innerHeight', { value: h, configurable: true });
+      window.dispatchEvent(new Event('resize'));
+      await flush(40);
+    };
+
+    try {
+      await setViewport(1280, 800);
+      const f = fixture();
+      const c = f.create({ document });
+      const panel = createShadowPanelHost(c, window, document);
+      panel.open();
+      await flush(30);
+      const shadow = document.getElementById('st-lightboat-modal-host')!.shadowRoot!;
+      const shell = shadow.querySelector<HTMLDivElement & { inert?: boolean }>('.lb-shell')!;
+
+      // 1. 宿主存在打开的 <dialog open> 时，Ctrl+K 与点击「⌘ 命令」按钮都不得打开命令面板
+      const hostDialog = document.createElement('dialog');
+      hostDialog.setAttribute('open', '');
+      document.body.appendChild(hostDialog);
+      const cmdBtn = shadow.querySelector<HTMLButtonElement>('.lb-desktop-only')!;
+      expect(cmdBtn).not.toBeNull();
+      cmdBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true, composed: true }));
+      await flush(20);
+      expect(shadow.getElementById('lb-palette-input')).toBeNull();
+      cmdBtn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+      cmdBtn.click();
+      await flush(20);
+      expect(shadow.getElementById('lb-palette-input')).toBeNull();
+      hostDialog.remove();
+
+      // 2. 聚焦输入框后点击「⌘ 命令」按钮（或处于组合输入态点击）不得绕过拦截
+      shadow.getElementById('lb-tab-context')!.click();
+      await flush(25);
+      const navSearch = shadow.getElementById('lb-nav-search') as HTMLInputElement;
+      navSearch.focus();
+      cmdBtn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+      cmdBtn.click();
+      await flush(20);
+      expect(shadow.getElementById('lb-palette-input')).toBeNull();
+
+      navSearch.dispatchEvent(new Event('compositionstart', { bubbles: true }));
+      cmdBtn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+      cmdBtn.click();
+      await flush(20);
+      expect(shadow.getElementById('lb-palette-input')).toBeNull();
+      navSearch.dispatchEvent(new Event('compositionend', { bubbles: true }));
+
+      // 3. 桌面态打开命令面板 -> 缩窄到 360×640：立刻清除 inert 并关闭命令框，可正常点流畅页；回宽 1280×800 不得复活
+      const closeBtn = shadow.querySelector<HTMLButtonElement>('button[aria-label="关闭轻舟面板"]')!;
+      closeBtn.focus();
+      cmdBtn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+      cmdBtn.click();
+      await flush(20);
+      expect(shadow.getElementById('lb-palette-input')).not.toBeNull();
+      expect(shell.inert).toBe(true);
+
+      // 输入法组合中缩窄会卸载输入框，浏览器可不派发 compositionend。
+      shadow.getElementById('lb-palette-input')!.dispatchEvent(new Event('compositionstart', { bubbles: true }));
+      await setViewport(360, 640);
+      expect(shadow.getElementById('lb-palette-input')).toBeNull();
+      expect(shell.inert).toBe(false);
+      shadow.getElementById('lb-tab-fluidity')!.click();
+      await flush(20);
+      expect(shadow.getElementById('lb-tab-fluidity')?.getAttribute('aria-selected')).toBe('true');
+
+      await setViewport(1280, 800);
+      expect(shadow.getElementById('lb-palette-input')).toBeNull();
+      expect(shell.inert).toBe(false);
+      closeBtn.focus();
+      closeBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }));
+      await flush(25);
+      const reopened = shadow.getElementById('lb-palette-input');
+      expect(reopened).not.toBeNull();
+      reopened!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      await flush(25);
+      expect(shadow.getElementById('lb-palette-input')).toBeNull();
+
+      // 4. 手机横屏 844×390 不显示「⌘ 命令」且拦截 Ctrl+K
+      await setViewport(844, 390);
+      expect(shadow.querySelector('.lb-desktop-only')).toBeNull();
+      closeBtn.focus();
+      closeBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true, composed: true }));
+      await flush(20);
+      expect(shadow.getElementById('lb-palette-input')).toBeNull();
+
+      panel.destroy();
+      c.destroy();
+    } finally {
+      await setViewport(prevW, prevH);
+    }
+  });
+
+  it('11.19 P1-05/10 收起高级诊断 Tab/Shift+Tab 正确环绕 summary 且排除折叠后代；自定义浅暖主题全对比度 >= 4.5:1', async () => {
+    // 1. P1-10：精确复测自定义浅暖主题（rgb(234,220,215) + rgb(66,174,170)，无背景图）
+    const customTheme = resolveChameleonTheme(
+      {
+        blurTint: parseCssColor('rgb(234, 220, 215)'),
+        bodyBg: null,
+        bodyText: parseCssColor('rgb(30, 30, 30)'),
+        quote: parseCssColor('rgb(66, 174, 170)'),
+        em: null,
+        border: null,
+        shadow: null,
+        hasBgLayerImage: false,
+      },
+      'auto',
+    );
+    expect(verifyThemeContrast(customTheme)).toBe(true);
+    expect(contrastRatio(parseCssColor(customTheme.accent)!, parseCssColor(customTheme.cardAltBg)!)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(parseCssColor(customTheme.accent)!, parseCssColor(customTheme.surfaceBg)!)).toBeGreaterThanOrEqual(4.5);
+    expect(LIGHTBOAT_SHADOW_CSS).toMatch(/\.lb-details summary\s*\{[^}]*min-height:\s*44px;/);
+
+    // 2. P1-05：收起 #lb-overview-advanced 后，首按钮 Shift+Tab 落到高级诊断 summary，末 summary 按 Tab 回首按钮
+    const f = fixture();
+    const c = f.create({ document });
+    const panel = createShadowPanelHost(c, window, document);
+    panel.open();
+    await flush(30);
+    const shadow = document.getElementById('st-lightboat-modal-host')!.shadowRoot!;
+    const advDetails = shadow.getElementById('lb-overview-advanced') as HTMLDetailsElement;
+    const advSummary = advDetails.querySelector('summary')!;
+    expect(advDetails.open).toBe(false);
+
+    const firstHeaderBtn = shadow.querySelector<HTMLButtonElement>('.lb-header-actions button')!;
+    firstHeaderBtn.focus();
+    firstHeaderBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, composed: true }));
+    await flush(15);
+    expect(shadow.activeElement).toBe(advSummary);
+
+    advSummary.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, composed: true }));
+    await flush(15);
+    expect(shadow.activeElement).toBe(firstHeaderBtn);
+
+    panel.destroy();
+    c.destroy();
+  });
+
+  it('11.20 P1-07 只读未来版本锁定阅读页编辑，避免页面样式与只读状态失配', async () => {
+    const f = fixture();
+    f.ctx.extensionSettings!['st_lightboat_profile_v3'] = {
+      schemaVersion: 99,
+      accounts: {},
+    };
+    const c = f.create({ document });
+    const panel = createShadowPanelHost(c, window, document);
+    panel.open();
+    await flush(30);
+    const shadow = document.getElementById('st-lightboat-modal-host')!.shadowRoot!;
+
+    expect(state(c).profileStatus.persistence).toBe('readonly');
+    shadow.getElementById('lb-tab-typography')!.click();
+    await flush(25);
+    const typoPanel = shadow.getElementById('lb-panel-typography')!;
+    typoPanel.querySelector<HTMLButtonElement>('button[role="switch"][aria-label="启用安心字体"]')!.click();
+    await flush(25);
+
+    const novelBtn = Array.from(typoPanel.querySelectorAll<HTMLButtonElement>('button')).find(
+      (b) => b.textContent?.trim() === '网文沉浸',
+    )!;
+    expect(novelBtn.disabled).toBe(true);
+    const dialogueCb = Array.from(typoPanel.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')).find((el) =>
+      el.parentElement?.textContent?.includes('对话（引号内文字）'),
+    )!;
+    expect(dialogueCb.disabled).toBe(true);
+    expect(typoPanel.textContent).toContain('只读或冲突保护状态');
+    expect(document.querySelector('style[data-lb-typography]')?.textContent ?? '').not.toContain('720px');
+
+    panel.destroy();
+    c.destroy();
+  });
+
+  async function cardOffer() {
+    document.body.innerHTML =
+      '<div id="sheld"><div id="chat"><div class="mes" mesid="1"><div class="mes_block"><div class="mes_text">' +
+      '<div class="TH-render"><iframe srcdoc="" id="TH-message--demo"></iframe></div></div></div></div></div></div>';
+    const f = fixture();
+    const c = f.create({ document });
+    const panel = createShadowPanelHost(c, window, document);
+    panel.open();
+    await flush(60);
+    const shadow = document.getElementById('st-lightboat-modal-host')!.shadowRoot!;
+    const button = (label: string) =>
+      Array.from(shadow.querySelectorAll('button')).find((b) => b.textContent?.trim() === label);
+    const finishScan = async () => {
+      for (let i = 0; i < 100 && f.queue.size; i++) f.tick();
+      await flush(50);
+    };
+    return { f, c, panel, shadow, button, finishScan };
+  }
+
+  it('11.21 试用中拒绝命令切换长期档位，换聊后清空试用和命令回执', async () => {
+    const { f, c, panel, shadow, button, finishScan } = await cardOffer();
+    try {
+      await finishScan();
+      button('试用旧卡片折叠')!.click();
+      await vi.waitFor(() => expect(state(c).trials.coverCards.phase).toBe('trying'));
+      await flush(75);
+      expect(shadow.textContent).toContain('已开启「旧卡片视觉折叠」');
+      shadow.querySelector<HTMLButtonElement>('.lb-desktop-only')!.click();
+      await flush(40);
+      const input = shadow.querySelector<HTMLInputElement>('#lb-palette-input')!;
+      input.value = '极速';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      await flush(25);
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, composed: true }));
+      await flush(70);
+      expect(shadow.textContent).toContain('试用后再切长期档位');
+      expect(state(c).fluidity.perf.preferences.perfPreset).toBe('conservative');
+      f.ctx.chatId = 'different chat';
+      f.emit('session');
+      f.emit('loaded');
+      await flush(80);
+      expect(state(c).trials.coverCards.phase).toBe('idle');
+      expect(button('撤销')).toBeUndefined();
+      expect(shadow.textContent).not.toContain('已开启「旧卡片视觉折叠」');
+      expect(shadow.textContent).not.toContain('试用后再切长期档位');
+      expect(f.save).not.toHaveBeenCalled();
+    } finally {
+      panel.destroy();
+      c.destroy();
+    }
+  });
+
+  it('11.22 目标消失后单次重采完成，不重复激活、不残留进行中提示', async () => {
+    const { f, c, panel, shadow, button, finishScan } = await cardOffer();
+    try {
+      await finishScan();
+      expect(state(c).trials.coverCards.offered).toBe(true);
+      document.querySelector('.TH-render')!.remove();
+      button('试用旧卡片折叠')!.click();
+      await flush(45);
+      expect(state(c).overview.status).toBe('scanning');
+      expect(button('试用旧卡片折叠')?.disabled).not.toBe(false);
+      await finishScan();
+      expect(state(c).overview.status).toBe('ready');
+      expect(state(c).trials.coverCards).toMatchObject({ phase: 'idle', offered: false });
+      expect(button('试用旧卡片折叠')).toBeUndefined();
+      expect(shadow.textContent).toContain('页面条件已变化');
+      expect(shadow.textContent).not.toContain('正在自动重新检查');
+      expect(f.save).not.toHaveBeenCalled();
+    } finally {
+      panel.destroy();
+      c.destroy();
+    }
+  });
+
+  it('11.23 Ny 清单、偏好与有效样式同时存在才提示分区让权，撤走样式即解除', async () => {
+    const f = fixture();
+    document.body.innerHTML = '<div id="sheld"><div id="chat"><div class="mes"><div class="mes_text"><p>A</p></div></div></div></div>';
+    f.ctx.extensionSettings!['Ny-font-manager'] = {};
+    const extensions = {
+      extensionNames: ['third-party/Ny-font-manager'],
+      findExtension: (name: string) => ({ name, enabled: true }),
+      getExtensionManifest: () => ({ author: 'Ny', display_name: 'Ny字体管理器', version: '1.2.0', js: 'index.js' }),
+    };
+    const c = f.create({ document, host: { ...f.host, extensions } });
+    const panel = createShadowPanelHost(c, window, document);
+    const style = document.createElement('style');
+    try {
+      panel.open();
+      await flush(45);
+      const shadow = document.getElementById('st-lightboat-modal-host')!.shadowRoot!;
+      shadow.getElementById('lb-tab-typography')!.click();
+      await flush(30);
+      expect(shadow.textContent).not.toContain('Ny 字体管理器接管');
+      style.id = 'nytw-reading-style';
+      style.textContent = '#chat .mes_text p{margin-top:5px}';
+      document.head.append(style);
+      await vi.waitFor(() => expect(shadow.textContent).toContain('Ny 字体管理器接管'));
+      expect(state(c).coexistence.blocked.reading).toBe('ny');
+      expect(state(c).coexistence.blocked.typography).toBeUndefined();
+      style.remove();
+      await vi.waitFor(() => expect(shadow.textContent).not.toContain('Ny 字体管理器接管'));
+      expect(state(c).coexistence.blocked.reading).toBeUndefined();
+    } finally {
+      panel.destroy();
+      c.destroy();
+      style.remove();
+    }
   });
 });

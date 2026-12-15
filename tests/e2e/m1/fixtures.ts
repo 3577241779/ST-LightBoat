@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { frozen } from './baseline';
+import { waitForStReady } from './ready';
 import { resolve } from 'node:path';
 
 // 只允许显式指定可丢弃的回环宿主。绝不改宿主安装目录。
@@ -21,8 +22,8 @@ export const test = base.extend<{
 }>({
   // Windows WebKit 的临时无痕上下文会中止二进制字体 IDB 事务。
   // 每个测试独立空用户目录，保留真实 IDB 与全部上传断言，关闭后由 Playwright 移除。
-  context: async ({ browserName, browser, viewport, reducedMotion, serviceWorkers }, use) => {
-    const options = { viewport, reducedMotion, serviceWorkers };
+  context: async ({ browserName, browser, viewport, isMobile, hasTouch, reducedMotion, serviceWorkers }, use) => {
+    const options = { viewport, isMobile, hasTouch, reducedMotion, serviceWorkers };
     const context = browserName === 'webkit'
       ? await webkit.launchPersistentContext('', { ...options, headless: true })
       : await browser.newContext(options);
@@ -123,6 +124,9 @@ export const test = base.extend<{
           const payload = await response.json();
           const settings = JSON.parse(payload.settings);
           const bag = (settings.extension_settings ??= {});
+          // 隔离同一服务器上其他用例留下的 v3 阅读草稿及历史存档。
+          delete bag.st_lightboat_profile_v3;
+          delete bag.st_lightboat_archive_v1;
           bag.st_lightboat = {
             schemaVersion: 1,
             persistedSafeMode: mode === 'persisted',
@@ -157,14 +161,9 @@ export const test = base.extend<{
         if (target.pathname === '/api/settings/save') return route.fulfill({ json: { ok: true } });
         return route.continue();
       });
-      await page.goto(url.origin + (mode === 'url' ? '/?qz_safe=1' : '/'), { waitUntil: 'domcontentloaded' });
+      await page.goto(url.origin + (mode === 'url' ? '/?qz_safe=1' : '/'), { waitUntil: 'load', timeout: 60_000 });
+      await waitForStReady(page);
       if (mode !== 'native') await expect(page.locator(entry)).toHaveCount(1);
-      await page.waitForLoadState('load');
-      // 1.19.1 的 EventEmitter 在所有 APP_READY 监听器结束后登记粘性事件。
-      await page.waitForFunction(() => {
-        const ctx = Reflect.get(window, 'SillyTavern')?.getContext();
-        return ctx?.characters?.length > 0 && ctx.eventSource.autoFireLastArgs?.has(ctx.eventTypes.APP_READY);
-      });
       await Promise.all(pending);
       return { requests, files, errors };
     });

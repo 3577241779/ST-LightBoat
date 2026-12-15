@@ -138,7 +138,9 @@ export const LIGHTBOAT_SHADOW_CSS = `
   gap: 6px;
 }
 
-.lb-overlay[data-narrow="1"] .lb-ver {
+.lb-overlay[data-narrow="1"] .lb-ver,
+.lb-overlay[data-narrow="1"] .lb-desktop-only,
+.lb-overlay[data-mode="compact"] .lb-desktop-only {
   display: none;
 }
 
@@ -213,6 +215,11 @@ export const LIGHTBOAT_SHADOW_CSS = `
 
 .lb-tab[aria-selected="true"] {
   color: var(--lb-accent);
+}
+
+.lb-tab[aria-selected="true"]:hover {
+  color: var(--lb-accent);
+  background: var(--lb-card-alt);
 }
 
 .lb-tab[aria-selected="true"]::after {
@@ -515,6 +522,109 @@ export const LIGHTBOAT_SHADOW_CSS = `
 .lb-btn[data-variant="ghost"]:hover:not(:disabled) {
   background: var(--lb-card-alt);
   border-color: var(--lb-border);
+}
+
+.lb-btn[data-applied="1"] {
+  background: var(--lb-success-soft);
+  border-color: var(--lb-success);
+  color: var(--lb-success);
+}
+
+/* Health hero & disclosure details (v0.5 OverviewTab) */
+.lb-health-hero {
+  border-radius: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--lb-border);
+  background: var(--lb-card-alt);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.lb-health-main {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex: 1 1 200px;
+}
+
+.lb-health-pill {
+  min-width: 72px;
+  min-height: 44px;
+  padding: 0 12px;
+  border-radius: 10px;
+  font-size: 14px;
+  font-weight: 700;
+  background: var(--lb-card);
+  border: 1px solid var(--lb-border);
+  color: var(--lb-text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.lb-details {
+  margin-top: 2px;
+}
+
+.lb-details summary {
+  cursor: pointer;
+  min-height: 44px;
+  padding: 6px 2px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--lb-accent);
+  user-select: none;
+  box-sizing: border-box;
+}
+
+.lb-details-body {
+  margin-top: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--lb-card);
+  border: 1px dashed var(--lb-border);
+  font-size: 12px;
+  color: var(--lb-text-2);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.lb-adv-box {
+  background: var(--lb-card);
+  border: 1px solid var(--lb-border);
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+.lb-adv-box > summary {
+  min-height: 48px;
+  padding: 12px 16px;
+  cursor: pointer;
+  font-weight: 700;
+  font-size: 14px;
+  color: var(--lb-text);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.lb-adv-content {
+  padding: 12px 16px 14px;
+  border-top: 1px solid var(--lb-border);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
 }
 
 .lb-btn:focus-visible,

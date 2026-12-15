@@ -173,11 +173,19 @@ function release(pipe: Pipeline, client: Client) {
   }
 }
 /** Called only after explicit opt-in. No side effects at module load. */
-export function installTraffic(write: Sink): TrafficLease | null {
+export function installTraffic(write: Sink, occupied?: (marked: boolean) => boolean): TrafficLease | null {
   if (typeof window === 'undefined' || window.top !== window) return null;
   try {
     const current = window.fetch;
     if (typeof current !== 'function') return null;
+    if (occupied) {
+      const tag = Object.getOwnPropertyDescriptor(
+        current,
+        Symbol.for('norocos.st-traffic-inspector.fetch-wrapper'),
+      )?.value;
+      const marked = !!tag && typeof Object.getOwnPropertyDescriptor(tag, 'original')?.value === 'function';
+      if (occupied(marked)) return null;
+    }
     const prior = registry();
     if (!prior && owned.has(window)) return null;
     if (prior && current !== prior.wrapper && (prior.clients.size || current !== prior.base)) return null;

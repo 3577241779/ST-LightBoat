@@ -135,7 +135,6 @@ for (const { id, arm } of runs) {
       }).length;
       const height = root.scrollHeight;
       const wand = document.querySelector<HTMLElement>('#st-lightboat-wand-item');
-      const mods: string[] = [];
       let openMs: number | null = null;
       if (wand) {
         const frame = () => new Promise<number>((resolve) => requestAnimationFrame(resolve));
@@ -145,21 +144,32 @@ for (const { id, arm } of runs) {
         while (!shadow()?.querySelector('#lb-tab-context') && performance.now()-start < 5000) await frame();
         await frame();
         if (shadow()?.querySelector('#lb-tab-context')) openMs = performance.now()-start;
-        for (const el of shadow()?.querySelectorAll('.lb-mod-pill') ?? []) mods.push(el.textContent ?? '');
       }
-      return { identity,height,openMs,mods };
+      return { identity, height, openMs };
     });
     await identity.dispose();
     expect(extra.identity).toBe(40);
     if (arm !== 'native') expect(extra.openMs).not.toBeNull();
+    const mods: { id: string | null; phase: string | null }[] = [];
     if (arm === 'balanced' || arm === 'aggressive') {
-      const required = [['流式防抢滚','streamingBridge'],['历史卡片','cardBridge']];
-      if (arm === 'aggressive') required.push(['自适应补楼','historyBridge'],['局部特效','effectsBridge']);
-      for (const [title, bridge] of required) {
-        expect(extra.mods.some(m => m.includes(title!) && m.includes('已挂载')),
-          '增强未激活 ' + title + ' / ' + extra.mods.join(' ')).toBe(true);
-        expect(session.requests.some(p => p.startsWith('dist/chunks/'+bridge+'-')), '缺少 '+bridge).toBe(true);
+      // 首屏为总览。仅在目标页按真实注册状态断言，不能靠偏好、请求或翻译文案推断激活。
+      const tab = page.locator('#lb-tab-fluidity');
+      await tab.click();
+      await expect(tab).toHaveAttribute('aria-selected', 'true');
+      const panel = page.locator('#lb-panel-fluidity');
+      await expect(panel).toBeVisible();
+      const required: [string, string][] = [['stream', 'streamingBridge'], ['cards', 'cardBridge']];
+      if (arm === 'aggressive') required.push(['history', 'historyBridge'], ['effects', 'effectsBridge']);
+      for (const [id, bridge] of required) {
+        const module = panel.locator(`[data-lb-module="${id}"]`);
+        await expect(module, '增强未激活 ' + id).toHaveAttribute('data-lb-phase', 'active');
+        expect(session.requests.some(p => p.startsWith('dist/chunks/' + bridge + '-')), '缺少 ' + bridge).toBe(true);
       }
+      // 复核同一时刻的联合快照，避免几个模块先后短暂激活的假绿。
+      mods.push(...await panel.locator('[data-lb-module]').evaluateAll((els) =>
+        els.map(el => ({ id: el.getAttribute('data-lb-module'), phase: el.getAttribute('data-lb-phase') })),
+      ));
+      for (const [id] of required) expect(mods).toContainEqual({ id, phase: 'active' });
       if (arm === 'aggressive') expect(session.requests.some(p => p.includes('/longChatEngine-'))).toBe(true);
       expect(sample.covers).toBeGreaterThan(0);
       expect(equal.covers).toBeGreaterThan(0);
@@ -167,7 +177,7 @@ for (const { id, arm } of runs) {
     if (arm === 'native') expect(session.requests).toHaveLength(0);
     expect(session.errors).toEqual([]);
     await info.attach('scroll.json', {
-      body: JSON.stringify({ id, arm, sample, equal, idle, extra, navigations, ...session }),
+      body: JSON.stringify({ id, arm, sample, equal, idle, extra: { ...extra, mods }, navigations, ...session }),
       contentType: 'application/json',
     });
   });

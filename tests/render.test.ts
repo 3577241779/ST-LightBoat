@@ -78,6 +78,58 @@ async function mounted(native = false) {
   return { f, c, a, rows, root, row, body, p, observed, resize };
 }
 describe('06 合格壳、动态退出与渲染归属', () => {
+  it.each([
+    ['border-box', '80px', 80, 1, 'auto 67px'],
+    ['content-box', '67px', 80, 1, 'auto 67px'],
+    ['border-box', '80.5px', 81, 0.85, 'auto 67.5px'],
+    ['content-box', 'auto', 80, 1.5, 'auto 67px'],
+    ['border-box', '11px', 11, 1, ''],
+  ] as const)(
+    'A0 %s %s：只将未缩放内容高度交给占位，不累计边框和内边距',
+    async (sizing, height, layout, scale, expected) => {
+      const { f, root, body } = await mounted();
+      root.style.transform = 'scale(' + scale + ')';
+      body.style.cssText = `box-sizing:${sizing};height:${height};padding:5px 0;border-top:1px solid;border-bottom:2px solid;`;
+      Object.defineProperty(body, 'offsetHeight', { value: layout });
+      body.getBoundingClientRect = () => new DOMRect(0, -1600, 500 * scale, layout * scale);
+      await Promise.resolve();
+      f.emit('layout');
+      f.tick();
+      expect(body.style.getPropertyValue('contain-intrinsic-height')).toBe(expected);
+      expect(body.style.contentVisibility).toBe(expected ? 'auto' : '');
+      f.emit('layout');
+      f.tick();
+      expect(body.style.getPropertyValue('contain-intrinsic-height')).toBe(expected);
+    },
+  );
+  it('A0 近场校准缓存内容高度，离屏复用不会再扣一次内边距', async () => {
+    const { f, body, resize } = await mounted();
+    body.style.cssText = 'box-sizing:border-box;padding:5px 0;height:80px';
+    body.getBoundingClientRect = () => new DOMRect(0, 10, 500, 80);
+    await Promise.resolve();
+    f.emit('layout');
+    f.tick();
+    expect(body.style.contentVisibility).toBe('');
+    resize?.(
+      [
+        {
+          target: body,
+          contentBoxSize: [],
+          borderBoxSize: [],
+          devicePixelContentBoxSize: [],
+          contentRect: new DOMRect(0, 0, 500, 70),
+        },
+      ],
+      {} as ResizeObserver,
+    );
+    f.tick();
+    expect(body.dataset['lbHeightSrc']).toBe('measured');
+    body.getBoundingClientRect = () => new DOMRect(0, -1600, 500, 80);
+    f.emit('layout');
+    f.tick();
+    expect(body.dataset['lbHeightSrc']).toBe('measured');
+    expect(body.style.getPropertyValue('contain-intrinsic-height')).toBe('auto 70px');
+  });
   it('真实嵌套原生壳保留正样本，尾四条无减绘，关闭字体不误撤减绘', async () => {
     const { c, a, body, p, rows, observed } = await mounted();
     expect(state(c).fluidity.activelyManagedCount).toBeGreaterThanOrEqual(1);

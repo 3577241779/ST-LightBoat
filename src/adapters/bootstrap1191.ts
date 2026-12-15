@@ -21,13 +21,16 @@ function autoWriter(read: HostResources['read']) {
   return () => {
     const bag = read().extensionSettings;
     if (!record(bag)) return true;
-    const installed = typeof Reflect.get(globalThis, 'HideHelper_interceptGeneration') === 'function';
+    // Diagnostics may observe a descriptor. Never run another extension's getter.
+    const marker = Object.getOwnPropertyDescriptor(globalThis, 'HideHelper_interceptGeneration');
+    const installed = !!marker && (!('value' in marker) || typeof marker.value === 'function');
     if (installed || 'hide' in bag) seen = true;
     if (!seen) return false;
-    const config = bag['hide'];
+    const config: unknown = Object.getOwnPropertyDescriptor(bag, 'hide')?.value;
     if (!record(config)) return true;
-    if (config['enabled'] === false) return false;
-    return config['enabled'] !== true || config['autoHideEnabled'] !== false;
+    const enabled: unknown = Object.getOwnPropertyDescriptor(config, 'enabled')?.value;
+    if (enabled === false) return false;
+    return enabled !== true || Object.getOwnPropertyDescriptor(config, 'autoHideEnabled')?.value !== false;
   };
 }
 
@@ -52,14 +55,22 @@ export async function createLiveHostBindings(
       return undefined;
     }
   }
-  const [user, script, constants, slash, parser, errors] = await Promise.all([
+  const [user, script, constants, slash, parser, errors, extensions] = await Promise.all([
     get('scripts/user.js'),
     get('script.js'),
     get('scripts/constants.js'),
     get('scripts/slash-commands.js'),
     get('scripts/slash-commands/SlashCommandParser.js'),
     get('scripts/slash-commands/SlashCommandParserError.js'),
+    get('scripts/extensions.js'),
   ]);
+  const regexEnabled = () =>
+    attempt(() => {
+      const find = extensions?.['findExtension'];
+      const info: unknown = typeof find === 'function' ? find('regex') : null;
+      return record(info) && info['name'] === 'regex' && info['enabled'] === true;
+    }, false);
+  const regex = regexEnabled() ? await get('scripts/extensions/regex/engine.js') : undefined;
   const swipe = constants?.['SWIPE_STATE'];
   const parserError = errors?.['SlashCommandParserError'];
   const otherWriter = autoWriter(read);
@@ -124,6 +135,8 @@ export async function createLiveHostBindings(
   return {
     ...bindings,
     ...verified,
+    extensions,
+    overviewRegex: () => (regexEnabled() ? regex : undefined),
     chatElement: () => script?.['chatElement'],
     processor: () => script?.['streamingProcessor'],
     ...(typeof script?.['showMoreMessages'] === 'function'

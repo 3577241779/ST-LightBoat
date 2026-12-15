@@ -31,6 +31,7 @@ export interface TruncationState {
   readonly revision: number;
 }
 export interface HistoryPort {
+  readonly competing?: () => boolean;
   readonly document: Document;
   readonly root: () => HTMLElement | null;
   readonly valid: () => boolean;

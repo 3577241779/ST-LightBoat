@@ -1,15 +1,15 @@
 import {
   defaultLayers,
+  availableLayers,
   parseLayers,
   readingPreset,
-  readingPatch,
+  projectLayerEdit,
   localLayers,
   glyphEvidence,
 } from './safeLayers';
 import type {
   TypographyLayers,
-  ReadingPreset,
-  ReadingPatch,
+  ReadingOptions,
   GlyphEvidence,
   LayerSlot,
 } from '../../types/contract';
@@ -43,6 +43,10 @@ export function browserDecoder(doc: Document): Decode {
     const face = await new FontFace(family, bytes, unicodeRange ? { unicodeRange } : {}).load();
     return { add: () => doc.fonts.add(face), remove: () => doc.fonts.delete(face) };
   };
+}
+interface LayerEdit {
+  readonly previous: TypographyLayers;
+  readonly commit: (target: TypographyLayers, missing: boolean) => ActionResult;
 }
 export class Typography {
   state: TypographyState;
@@ -128,6 +132,37 @@ export class Typography {
     }
   }
   private layerSeq = 0;
+  private editSeq = 0;
+  private restoringList: Promise<void> | null = null;
+  async restore(
+    reading: { layers: TypographyLayers; options: ReadingOptions },
+    listed: Promise<void>,
+    valid: () => boolean,
+    report: (missing: boolean) => void,
+  ) {
+    const generation = this.layerSeq;
+    const current = () => !this.dead && this.state.userEnabled && valid();
+    // Reading options are independent of IDB and font decoding. Never replay
+    // the original options from a delayed continuation.
+    if (!current()) return;
+    this.restoringList = listed;
+    this.patch({ reading: reading.options }, true);
+    await listed;
+    if (this.restoringList === listed) this.restoringList = null;
+    if (!current()) return;
+    if (generation === this.layerSeq) {
+      const { layers, missing } = availableLayers(reading.layers, new Set(this.state.fonts.map((f) => f.id)));
+      let result = await this.configure(layers);
+      if (current() && this.layerSeq === generation + 1) {
+        if (result.ok) report(missing);
+        else if (result.error.code !== 'stale_expired') {
+          // A corrupt blob can pass enumeration. Never register a partial face set.
+          result = await this.configure(availableLayers(reading.layers, new Set()).layers);
+          if (current() && result.ok && this.layerSeq === generation + 2) report(true);
+        }
+      }
+    }
+  }
   private extras = new Map<string, { face: FaceHandle; evidence: GlyphEvidence }>();
   private retire(keep: ReadonlySet<string> = new Set()) {
     for (const [name, { face }] of this.extras)
@@ -136,19 +171,34 @@ export class Typography {
         attempt(() => face.remove(), undefined);
       }
   }
-  async configure(input: TypographyLayers): Promise<ActionResult> {
+  async configure(
+    input: TypographyLayers,
+    edit?: LayerEdit,
+  ): Promise<ActionResult> {
     if (!this.state.userEnabled) return fail('typography', 'access_denied');
-    const layers = parseLayers(input);
-    if (!layers) return fail('typography', 'invalid_input');
+    const target = parseLayers(input);
+    if (!target) return fail('typography', 'invalid_input');
+    if (edit) {
+      const turn = ++this.editSeq;
+      // An empty list before IDB responds is not evidence of a missing file.
+      // Removing all bindings must still work without waiting for storage.
+      if (this.restoringList && localLayers(target, true).length) {
+        const account = this.key();
+        await this.restoringList;
+        if (!account || account !== this.key() || turn !== this.editSeq || !this.state.userEnabled)
+          return fail('typography', 'stale_expired');
+      }
+    }
+    return this.project(target, new Set(this.state.fonts.map((f) => f.id)), edit);
+  }
+  private async project(target: TypographyLayers, ids: Set<FontId>, edit?: LayerEdit): Promise<ActionResult> {
+    const projected = projectLayerEdit(target, edit?.previous ?? defaultLayers(), ids);
+    if (!projected || localLayers(target, true).some(({ id }) => this.removing === id))
+      return fail('typography', 'file_missing');
+    const { layers, missing } = projected;
     const requests = localLayers(layers);
     const k = this.key();
     if (requests.length && !k) return fail('typography', 'access_denied');
-    if (
-      localLayers(layers, true).some(
-        ({ id }) => this.removing === id || !this.state.fonts.some((f) => f.id === id),
-      )
-    )
-      return fail('typography', 'file_missing');
     const gen = ++this.layerSeq;
     const valid = () =>
       !this.dead && this.state.userEnabled && gen === this.layerSeq && (!requests.length || this.key() === k);
@@ -157,6 +207,7 @@ export class Typography {
     const added: FaceHandle[] = [];
     const layerEvidence: Partial<Record<LayerSlot, GlyphEvidence>> = {};
     let code: LightBoatErrorCode = 'file_missing';
+    let decoding: FontId | null = null;
     try {
       for (const item of requests) {
         if (!k) throw Error();
@@ -169,6 +220,7 @@ export class Typography {
         code = 'file_missing';
         const db = await this.store.connection(k);
         if (!valid()) throw Error();
+        decoding = item.id;
         const f = await db.get(k, item.id);
         if (
           !valid() ||
@@ -183,6 +235,7 @@ export class Typography {
         const face = await this.decode(item.family, f.blob, item.range);
         if (!valid()) throw Error();
         staged.set(item.family, face);
+        decoding = null;
       }
       for (const [family, face] of staged) {
         added.push(face);
@@ -193,7 +246,21 @@ export class Typography {
       if (!valid()) throw Error();
     } catch {
       for (const f of added) attempt(() => f.remove(), undefined);
+      // A listed record can disappear or fail to decode. Retry only the projection
+      // of inherited bindings; never quarantine a new choice or an add() failure.
+      // The id set strictly shrinks, bounded by the seven font slots.
+      if (valid() && edit && decoding && ids.delete(decoding) &&
+          projectLayerEdit(target, edit.previous, ids)) {
+        return this.project(target, ids, edit);
+      }
       return fail('typography', valid() ? code : 'stale_expired');
+    }
+    if (edit) {
+      const accepted = edit.commit(target, missing);
+      if (!accepted.ok) {
+        for (const f of added) attempt(() => f.remove(), undefined);
+        return accepted;
+      }
     }
     this.retire(new Set(next.keys()));
     this.extras = next;
@@ -201,19 +268,8 @@ export class Typography {
     this.patch({ layers, layerEvidence }, true);
     return done;
   }
-  preset(preset: ReadingPreset): ActionResult {
-    if (!this.state.userEnabled) return fail('typography', 'access_denied');
-    const reading = readingPreset(preset);
-    if (!reading) return fail('typography', 'invalid_input');
+  applyReading(reading: ReadingOptions) {
     this.patch({ reading }, true);
-    return done;
-  }
-  tune(patch: ReadingPatch): ActionResult {
-    if (!this.state.userEnabled) return fail('typography', 'access_denied');
-    const reading = attempt(() => readingPatch(this.state.reading, patch), null);
-    if (!reading) return fail('typography', 'invalid_input');
-    this.patch({ reading }, true);
-    return done;
   }
   private drop() {
     if (this.face) attempt(() => this.face?.remove(), undefined);
@@ -221,6 +277,7 @@ export class Typography {
   }
   apply(p: LightBoatPreferences) {
     if (!p.typographyEnabled) {
+      this.editSeq++;
       this.layerSeq++;
       this.retire();
       this.seq++;
@@ -365,6 +422,7 @@ export class Typography {
       return { ok: false, error: err };
     }
     this.removing = id;
+    this.editSeq++;
     this.layerSeq++;
     if (this.state.requestedFontId === id) this.seq++;
     this.patch({ txStatus: { status: 'deleting', fontId: id } });
@@ -418,6 +476,7 @@ export class Typography {
   }
   destroy() {
     this.dead = true;
+    this.editSeq++;
     this.layerSeq++;
     this.retire();
     this.seq++;

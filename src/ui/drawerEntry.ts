@@ -292,7 +292,7 @@ export function mountNativeDrawerEntry(options: DrawerEntryOptions): DrawerEntry
         try {
           const res = await acts.exitAndReloadRequired();
           if (res.ok && res.persistenceStatus === 'save_requested_debounced') {
-            setNotice('已清除本页直通标记并请求宿主防抖保存，请手动刷新页面核对。', 'info');
+            setNotice('已清除本页直通标记并请求酒馆保存，请刷新后核对。', 'info');
           } else if (!res.ok) {
             setNotice(`退出安全直通失败（宿主保存被拒）：${formatErrorText(res.error)}`, 'danger');
           }

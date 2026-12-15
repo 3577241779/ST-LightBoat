@@ -147,9 +147,9 @@ function resolveStringExpr(expr: ts.Expression, stack: readonly LexicalScope[]):
 function isCollectionTypeNode(typeNode: ts.TypeNode | undefined): boolean {
   return Boolean(
     typeNode &&
-    ts.isTypeReferenceNode(typeNode) &&
-    ts.isIdentifier(typeNode.typeName) &&
-    LOCAL_COLLECTION_CTORS.has(typeNode.typeName.text),
+      ts.isTypeReferenceNode(typeNode) &&
+      ts.isIdentifier(typeNode.typeName) &&
+      LOCAL_COLLECTION_CTORS.has(typeNode.typeName.text),
   );
 }
 
@@ -1445,6 +1445,113 @@ const cases: readonly [string, string, string][] = [
   ['LIFETIME:listener', wrongPath, "function run(){window.addEventListener('keydown', () => capture())}"],
   ['LIFETIME:timer', wrongPath, 'function run(){setInterval(refresh,50)}'],
   ['LIFETIME:timer', wrongPath, 'function run(){setTimeout(refresh,50)}'],
+  ['V3:profile-owner', wrongPath, "const k='st_lightboat_profile_v3'; bag[k]=mine"],
+  [
+    'V3:profile-owner',
+    'adapters/stHost.ts',
+    "function saveProfile(){Reflect.set(other,'st_lightboat_profile_v3',mine)}",
+  ],
+  [
+    'V3:profile-owner',
+    'adapters/stHost.ts',
+    "function saveProfile(){const bag=ctx.extensionSettings;bag['st_lightboat_profile_v3']=value}",
+  ],
+  [
+    'V3:profile-key',
+    'adapters/stHost.ts',
+    "class Host{ saveProfile(){const bag=ctx.extensionSettings;bag['st_lightboat']=mine}}",
+  ],
+  ['V3:profile-owner', 'ui/App.tsx', "const {set:put}=Reflect;put(bag,'st_lightboat_profile_v3',x)"],
+  ['V3:avatar-file', wrongPath, "img.setAttribute('loading','lazy')"],
+  [
+    'V3:avatar-owner',
+    'adapters/st/avatarTemplate.ts',
+    "function acquire(image:HTMLDivElement){image.setAttribute('loading','lazy')}",
+  ],
+  [
+    'V3:avatar-owner',
+    'adapters/st/avatarTemplate.ts',
+    "function acquire(image:HTMLImageElement){image.setAttribute('loading','eager')}",
+  ],
+  [
+    'V3:avatar-live',
+    'adapters/st/avatarTemplate.ts',
+    "class AvatarTemplate{acquire(image:HTMLImageElement){image.setAttribute('loading','lazy')}}",
+  ],
+  [
+    'V3:avatar-live',
+    'adapters/st/avatarTemplate.ts',
+    "class AvatarTemplate{withdraw(image:HTMLImageElement){image.removeAttribute('loading')}}",
+  ],
+  [
+    'V3:avatar-owner',
+    'adapters/st/avatarTemplate.ts',
+    "const a=image.setAttribute.bind(image);a('loading','lazy')",
+  ],
+  [
+    'V3:avatar-owner',
+    'adapters/st/avatarTemplate.ts',
+    "const {setAttribute:borrow}=img;borrow('loading','lazy')",
+  ],
+  ['V3:avatar-owner', 'adapters/st/avatarTemplate.ts', "Reflect.set(img,'loading','lazy')"],
+  ['V3:avatar-owner', 'adapters/st/avatarTemplate.ts', "img['loading']='lazy'"],
+  [
+    'V3:avatar-owner',
+    'adapters/st/avatarTemplate.ts',
+    "const write=img.setAttribute;write.call(img,'loading','lazy')",
+  ],
+  ['V3:avatar-owner', 'adapters/st/avatarTemplate.ts', "img.setAttributeNS(null,'loading','lazy')"],
+  [
+    'BOUNDARY:root-file',
+    'adapters/st/avatarTemplate.ts',
+    "document.querySelector('#character_template img')",
+  ],
+  ['BOUNDARY:root-file', 'ui/App.tsx', "document.getElementById('rm_print_characters_block')"],
+  ['V3:readonly', 'adapters/st/coexistence.ts', "data(doc.defaultView,'privateData')"],
+  ['V3:readonly', 'adapters/st/coexistence.ts', "const f=data(view,'__cocktailPanelLoaded'); f.call(null)"],
+  ['V3:readonly', 'adapters/st/coexistence.ts', "const v=data(view,'__cocktailPanelLoaded'); v.enabled=true"],
+  ['V3:readonly', 'adapters/st/overviewProbe.ts', "value(window,'fetch')"],
+  ['V3:ui', 'ui/App.tsx', "Reflect.get(globalThis, 'nytwState')"],
+  ['V3:ui', 'ui/App.tsx', "const root=window['st-chat-render-optimizer']"],
+  [
+    'V3:profile-live',
+    'adapters/stHost.ts',
+    "class StHost {saveProfile(){const profileKey='st_lightboat_profile_v3',bag=ctx.extensionSettings;bag[profileKey]=mine;}}",
+  ],
+  [
+    'V3:observe',
+    'adapters/st/peerObservers.ts',
+    'function watchAvatarNodes(doc:Document){const observer=new MutationObserver(cb);observer.observe(doc.body,{childList:true});return ()=>observer.disconnect()}',
+  ],
+  [
+    'V3:observe',
+    'adapters/st/peerObservers.ts',
+    'function watchPeerHead(doc:Document){const observer=new MutationObserver(cb);observer.observe(doc.head,{subtree:true,attributes:true})}',
+  ],
+  ['V3:ui', 'ui/App.tsx', 'const {HideHelper_interceptGeneration:x}=window;'],
+  ['V3:ui', 'ui/App.tsx', "const k='__stChatRenderOptimizerLoaded';Reflect.get(window,k)"],
+  [
+    'V3:ui',
+    'ui/App.tsx',
+    "Object.getOwnPropertyDescriptor(globalThis,'__cocktailPlusFetchObserverInstalled')",
+  ],
+  ['V3:ui', 'ui/App.tsx', 'ctx.extensionSettings.hide'],
+  ['V3:ui', 'ui/App.tsx', "ctx['st_lightboat_profile_v3']"],
+  ['V3:readonly', 'adapters/st/overviewProbe.ts', 'const {getSortedEntries:unsafe}=context;unsafe()'],
+  ['V3:readonly', 'engines/diagnostics/overview.ts', "ctx['Generate']('normal')"],
+  ['V3:readonly', 'adapters/st/coexistence.ts', "document.querySelector('iframe')?.contentWindow"],
+  ['V3:readonly', 'adapters/st/coexistence.ts', "data(window,'fetch')"],
+  ['V3:readonly', 'adapters/st/coexistence.ts', "data(window,'HideHelper_interceptGeneration')()"],
+  ['V3:readonly', 'adapters/st/overviewProbe.ts', 'indexedDB.databases()'],
+  ['V3:readonly', 'adapters/st/overviewProbe.ts', 'window.localStorage.length'],
+  ['V3:readonly', 'adapters/st/overviewProbe.ts', 'Object.assign(ctx.extensionSettings,{ bad:true })'],
+  ['MUTATION:network', 'adapters/st/coexistence.ts', 'const {fetch:f}=window'],
+  ['MUTATION:shared', 'adapters/st/avatarTemplate.ts', 'const proto=$.fn;proto.append=lazy'],
+  [
+    'BOUNDARY:chat',
+    'ui/App.tsx',
+    'interface OverviewState { messages: unknown[] } function read(o: OverviewState) { return o.messages; }',
+  ],
 ];
 
 describe('10.5 新能力只授予指定文件、指定接收者和当前生命周期', () => {
@@ -1529,5 +1636,90 @@ describe('10.7 热启动授权不可混入异常或延迟路径', () => {
     const mutant = raw.replace(old, replacement);
     expect(mutant).not.toBe(raw);
     expect(auditFile(entryPath, mutant)).toContainEqual(expect.stringContaining(rule));
+  });
+});
+
+describe('10.8 总览计数与聊天边界，历史 33 样本和新增编译对照', () => {
+  const chat = 'BOUNDARY:chat';
+  const dynamic = 'BOUNDARY:dynamic-key';
+  const samples = [
+    ['official', null, 'export function f(x:O){return x.mountedRows}'],
+    ['alias', null, 'type Alias=O; export function f(x:Alias){return x.mountedRows}'],
+    ['business', null, 'export function f(x:B){return x.overview.mountedRows}'],
+    ['derived', null, "export function f(x:B['overview']){return x.mountedRows}"],
+    ['nullable', null, 'export function f(x:O|null){return x?.mountedRows}'],
+    ['destructure', null, 'export function f(x:O){const {mountedRows}=x;return mountedRows}'],
+    ['other', null, 'export function f(x:{name:string}){return x.name}'],
+    ['pick', chat, "export function f(x:Pick<O,'messages'>){return x.messages}"],
+    ['intersection', chat, 'export function f(x:O & {kind:string}){return x.messages}'],
+    ['structural', chat, 'type S={ [K in keyof O]: O[K] };export function f(x:S){return x.messages}'],
+    ['same-name', chat, 'interface OverviewState {messages:string[]} export function f(x:OverviewState){return x.messages}'],
+    ['same-alias', chat, 'type OverviewState={messages:string[]};export function f(x:OverviewState){return x.messages}'],
+    ['ordinary', chat, 'export function f(x:{messages:string[]}){return x.messages}'],
+    ['literal', chat, "export function f(x:{messages:string[]}){return x['messages']}"],
+    ['ordinary-destructure', chat, 'export function f(x:{messages:string[]}){const {messages}=x;return messages}'],
+    ['ordinary-reflect', chat, "export function f(x:object){return Reflect.get(x,'messages')}"],
+    ['chat', chat, 'export function f(x:{chat:string[]}){return x.chat}'],
+    ['cast', chat, 'export function f(x:unknown){return (x as O).messages}'],
+    ['double-cast', chat, 'export function f(x:{messages:string[]}){return (x as unknown as O).messages}'],
+    ['local-alias', chat, 'export function f(x:unknown){const o=x as O;return o.messages}'],
+    ['cast-field', chat, 'export function f(x:unknown){return (x as B).overview.messages}'],
+    ['cast-index', chat, "export function f(x:unknown){return (x as B['overview'])['messages']}"],
+    ['cast-destructure', chat, 'export function f(x:unknown){const {messages}=x as O;return messages}'],
+    ['cast-reflect', chat, "export function f(x:unknown){return Reflect.get(x as O,'messages')}"],
+    ['cast-descriptor', chat, "export function f(x:unknown){return Object.getOwnPropertyDescriptor(x as O,'messages')?.value}"],
+    ['predicate', chat, 'function isO(x:unknown):x is O{return !!x} export function f(x:unknown){if(isO(x))return x.messages;return null}'],
+    ['annotation', chat, 'export function f(x:string){const o:O=JSON.parse(x);return o.messages}'],
+    ['object-assign', chat, 'export function f(x:{messages:string[]},o:O){const a:O=Object.assign({},o,x);return a.messages}'],
+    ['parameter', chat, 'export function f({messages}:{messages:string[]}){return messages}'],
+    ['nested', chat, 'export function f(x:{bag:{messages:string[]}}){const {bag:{messages}}=x;return messages}'],
+    ['dynamic', dynamic, 'export function f(x:Record<string,string[]>,k:string){return x[k]}'],
+    ['reflect-dynamic', dynamic, 'export function f(x:object,k:string){return Reflect.get(x,k)}'],
+    ['parameter-chat', chat, 'export function f({chat}:{chat:string[]}){return chat}'],
+    // Additional positive and negative controls for computed and assignment patterns.
+    ['safe-union', null, "export function f(x:O,k:'mountedRows'|'status'){return x[k]}"],
+    ['safe-index', null, 'export function f(x:string[],index:number){return x[index]}'],
+    ['safe-binding', null, 'export function f({name:messages}:{name:string}){return messages}'],
+    ['safe-reflect', null, "export function f(x:O,k:'cards'|'css'){return Reflect.get(x,k)}"],
+    ['unsafe-union', chat, "export function f(x:O,k:'messages'|'status'){return x[k]}"],
+    ['nested-param', chat, 'export function f({bag:{messages:m}}:{bag:O}){return m}'],
+    ['nested-assign', chat, 'export function f(x:{bag:O}){let m;({bag:{messages:m}}=x);return m}'],
+    ['computed-assign', dynamic, 'export function f(x:Record<string,string>,k:string){let m;({[k]:m}=x);return m}'],
+    ['computed-read', dynamic, 'export function f(x:Record<string,string>,k:string){const {[k]:m}=x;return m}'],
+    ['reflect-alias', dynamic, 'export function f(x:object,k:string){const {get:g}=Reflect;return g(x,k)}'],
+    ['reflect-apply', dynamic, 'export function f(x:object,k:string){return Reflect.get.apply(Reflect,[x,k])}'],
+    ['reflect-cast', dynamic, "export function f(x:O,k:string){return x[k as 'status']}"],
+    ['reflect-helper', dynamic, 'export function f(x:O,k:string){return Reflect.apply(Reflect.get,Reflect,[x,k])}'],
+    ['reflect-spread', dynamic, 'export function f(args:[O,string]){return Reflect.get(...args)}'],
+    ['reflect-index', null, 'export function f(x:string[],i:number){return Reflect.get(x,i)}'],
+    ['reflect-direct', chat, "export function f(x:O){return Reflect.apply(Reflect.get,Reflect,[x,'messages'])}"],
+  ] as const;
+  // Preserve the historical attack surface in this virtual Program only. The
+  // optional field keeps old TypeScript examples valid against the real symbol
+  // without changing the shipped contract or making missing fields a "pass".
+  const probes = samples.map(([name, , body]) => ({
+    path: '../src/ui/tabs/Probe-' + name + '.ts',
+    source:
+      "import type { OverviewState as O, BusinessState as B } from '../../types/contract';\n" +
+      body,
+  }));
+  const findings = auditProgram(
+    [
+      ...probes,
+      {
+        path: '../src/ui/tabs/Probe-legacy.ts',
+        source: `import type {} from '../../engines/diagnostics/overview';
+          declare module '../../engines/diagnostics/overview' {
+            interface OverviewState { readonly messages?: OverviewState['mountedRows'] }
+          }`,
+      },
+    ],
+    false,
+    true,
+  );
+  it.each(samples.map(([name, rule], i) => [name, rule, i] as const))('%s', (_name, rule, i) => {
+    const probe = probes[i]!;
+    expect(auditFile(probe.path, probe.source)).toEqual([]);
+    expect(findings[i]!.map((entry) => entry.split(' @')[0])).toEqual(rule ? [rule] : []);
   });
 });

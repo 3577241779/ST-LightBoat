@@ -114,11 +114,7 @@ function blocked(port: StreamPort, root: HTMLElement): MotionReason | null {
   const settings: unknown = port.context().powerUserSettings;
   if (!record(settings) || settings['waifuMode'] !== false || settings['auto_scroll_chat_to_bottom'] !== true)
     return 'unsupported';
-  if (
-    root.querySelector(ownerSelector) ||
-    (doc.defaultView && Reflect.get(doc.defaultView, '__stChatRenderOptimizerLoaded'))
-  )
-    return 'owner_conflict';
+  if (root.querySelector(ownerSelector)) return 'owner_conflict';
   if (
     root.clientHeight <= 0 ||
     port.arbiter.op !== 'idle' ||
@@ -344,12 +340,17 @@ export function streamGuard(port: StreamPort, root: HTMLElement) {
     token(text?: unknown) {
       if (!active) return;
       const processor = liveProcessor(port);
-      if ((processor && retired.has(processor)) ||
-          (regen && (!processor || !sameRound() || !regen.accept(processor, text)))) {
+      if (
+        (processor && retired.has(processor)) ||
+        (regen && (!processor || !sameRound() || !regen.accept(processor, text)))
+      ) {
         // 旧令牌立即使租约失效，不能在宿主 await 的回调里同步触发布局。
         cancel();
         intent.trip('stale');
-        tokenFrame ??= frame(() => { tokenFrame = undefined; publish(); });
+        tokenFrame ??= frame(() => {
+          tokenFrame = undefined;
+          publish();
+        });
         return;
       }
       if (!processor || !intent.token(processor)) return;

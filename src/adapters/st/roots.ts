@@ -51,7 +51,7 @@ export function scopedElement(doc: Document, id: string): HTMLElement | null {
   return found.length === 1 ? found[0]! : null;
 }
 
-/** 只监听 ST 会异步克隆页面的背景容器和聊天直属父容器。 */
+/** 只监听 ST 背景副本及聊天、原生模板容器的直属增删。 */
 export function watchRoots(doc: Document, onChange: () => void): () => void {
   if (typeof MutationObserver === 'undefined') return () => {};
   const seen = new Set<HTMLElement>();
@@ -63,7 +63,8 @@ export function watchRoots(doc: Document, onChange: () => void): () => void {
           [...change.addedNodes, ...change.removedNodes].some(
             (node) =>
               node instanceof Element &&
-              (node.matches('#bg_tabs,#sheld,#chat') || node.querySelector('#bg_tabs,#sheld,#chat')),
+              (node.matches('#bg_tabs,#sheld,#chat,div[name="templatesAndPopupsWrapper"]') ||
+                node.querySelector('#bg_tabs,#sheld,#chat')),
           ),
       )
     )
@@ -88,4 +89,22 @@ export function watchRoots(doc: Document, onChange: () => void): () => void {
     observer.disconnect();
     seen.clear();
   };
+}
+
+/** Native character templates themselves use .template_element; regular live anchors must not. */
+export function avatarWrapper(doc: Document) {
+  const [only, duplicate] = candidates(doc, 'body > div[name="templatesAndPopupsWrapper"]');
+  return only && !duplicate ? only : null;
+}
+
+export function avatarTemplate(doc: Document) {
+  const roots = Array.from(doc.querySelectorAll<HTMLElement>('#character_template')).filter(
+    (el) => el.isConnected && el.ownerDocument === doc && !el.closest('#bg_tabs,template'),
+  );
+  const node = roots[0];
+  return roots.length === 1 &&
+    node?.matches('div.template_element') &&
+    node.parentElement === avatarWrapper(doc)
+    ? node
+    : null;
 }

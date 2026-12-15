@@ -1,5 +1,10 @@
 import { PromptTelemetry } from '../engines/telemetry/promptTelemetry';
 import { performanceService } from './performance';
+import { ProfileService } from './profileService';
+import { AvatarTemplate } from '../adapters/st/avatarTemplate';
+import { detectCoexistence, watchPeerSignals, peerClassChanged } from '../adapters/st/coexistence';
+import { candidate, countsFor, effectiveLayout, trialState } from './capabilityPolicy';
+import { Overview } from '../engines/diagnostics/overview';
 import { DomObserverHub } from '../kernel/domObserverHub';
 import { ScrollViewportArbiter } from '../kernel/scrollViewportArbiter';
 import type {
@@ -17,6 +22,7 @@ import type {
   ExitRecoveryResult,
   LightBoatError,
   ActionResult,
+  ReadingOptions,
   FontId,
 } from '../types/contract';
 import { LIGHTBOAT_LIMITS as L } from '../types/contract';
@@ -27,6 +33,7 @@ import { HideAdvisor } from '../engines/context/hideAdvisor';
 import { Navigator } from '../engines/context/chatNavigator';
 import { Typography, browserDecoder, type Decode } from '../engines/typography/bodyTypography';
 import { openFontDb, type OpenFonts } from '../engines/typography/fontStore';
+import { localLayers, readingPatch, readingPreset } from '../engines/typography/safeLayers';
 import { StorageCleaner } from '../engines/cleaner/storageCleaner';
 import { Inspector, browserStorage, type StorageAccess } from '../engines/cleaner/lsInspector';
 import { forced, recovery } from '../kernel/safeMode';
@@ -187,11 +194,42 @@ export function createController(options: ControllerOptions = {}): LightBoatCont
   host.start();
   const arbiter = new ScrollViewportArbiter(options.requestFrame);
   const hub = new DomObserverHub();
-  const performance = performanceService(host, owner, nextPreferences, hub, arbiter, check, publish);
+  const performance = performanceService(
+    host,
+    owner,
+    nextPreferences,
+    hub,
+    arbiter,
+    check,
+    publish,
+    reviewPeers,
+  );
   let ready = false,
     styleVersion = 0;
+  let trafficMarker = false;
+  const detect = () => detectCoexistence(host.doc, host.context(), host.extensions, trafficMarker);
+  let peers = detect();
+  const avatar = new AvatarTemplate(host.doc, reviewPeers);
+  let avatarWaitingForLoad = false;
+  const profile = new ProfileService(host, check, () => {
+    if (!check()) return;
+    syncAvatar();
+    publish();
+  });
+  function syncAvatar() {
+    // ST 1.19.1 does not expose an authenticated first-install proof. No inference from a missing key.
+    if (avatarWaitingForLoad) return;
+    avatar.refresh(profile.policy === 'on' && profile.writable, !!peers.blocked.avatar);
+  }
   const access = options.storage ?? browserStorage();
   const inspector = new Inspector(access, publish);
+  const overview = new Overview(
+    host,
+    () => inspector.state,
+    () => countsFor(peers),
+    publish,
+    options.requestFrame,
+  );
   const cleaner = new StorageCleaner(
     host.doc,
     access,
@@ -215,7 +253,7 @@ export function createController(options: ControllerOptions = {}): LightBoatCont
   const dom = new ChatDom(
     host,
     scheduler,
-    () => ({ prefs: prefs(), typography: typography.state }),
+    () => effectiveLayout(prefs(), typography.state, peers.blocked),
     (s) => {
       if (!live()) return;
       fluid = s.fluid;
@@ -243,6 +281,48 @@ export function createController(options: ControllerOptions = {}): LightBoatCont
     (id) => !!dom.node(id),
     () => advisor.archive.writable,
   );
+  // Watch only class transitions on the real root and its direct rows while both owners are possible.
+  let peerRoot: HTMLElement | null = null,
+    dropPeerRoot: (() => void) | undefined;
+  function observePeerRoot() {
+    const status = peers.peers.baibai.status;
+    const root =
+      prefs().fluidityEnabled && (status === 'enabled' || status === 'active') ? chatRoot(host.doc) : null;
+    if (root === peerRoot) return;
+    dropPeerRoot?.();
+    peerRoot = root;
+    dropPeerRoot = root
+      ? hub.watch(root, 'peerClass', (records) => {
+          if (root === peerRoot && peerClassChanged(root, records)) reviewPeers();
+        })
+      : undefined;
+  }
+  function reviewPeers() {
+    if (!ready || !check()) return;
+    const prior = peers,
+      prevAvatar = avatar.state;
+    const before = peers.blocked;
+    peers = detect();
+    observePeerRoot();
+    syncAvatar();
+    if (
+      JSON.stringify(prior) === JSON.stringify(peers) &&
+      JSON.stringify(prevAvatar) === JSON.stringify(avatar.state)
+    )
+      return;
+    const after = peers.blocked;
+    if (before.fluidity !== after.fluidity) dom.fluidityChanged();
+    if (
+      before.typography !== after.typography ||
+      before.reading !== after.reading ||
+      before.dialogue !== after.dialogue
+    )
+      dom.typographyChanged();
+    if (after.traffic && telemetry.state.trafficEnabled) telemetry.traffic(false);
+    if (before.foldCode !== after.foldCode || before.autoHistory !== after.autoHistory)
+      performance.setBlocks(after);
+    publish();
+  }
   function refreshSnapshot(reconcile = true, requestedPage?: number, flagChanged = false) {
     if (!ready || !check()) return;
     const resumed = reconcile && host.reconcileGeneration();
@@ -283,8 +363,31 @@ export function createController(options: ControllerOptions = {}): LightBoatCont
       mode: 'normal',
       urlForcedSafe: false,
       preferences,
+      profileStatus: {
+        ...profile.snapshot(typography.state.fonts.length),
+        avatar:
+          avatarWaitingForLoad && profile.policy === 'on'
+            ? { requested: true, effective: false, processedCount: 0, reason: 'waiting' }
+            : avatar.state,
+      },
+      overview: overview.state,
+      coexistence: peers,
+      trials: trialState(
+        performance.snapshot(),
+        performance.trial,
+        performance.keeping,
+        peers.blocked,
+        profile.writable ? overview.state.recommendations : [],
+        prefs().fluidityEnabled,
+        fluid.activelyManagedCount,
+      ),
       account,
-      fluidity: { ...fluid, hostTruncation: host.truncation(), perf: performance.snapshot() },
+      fluidity: {
+        ...fluid,
+        userEnabled: prefs().fluidityEnabled,
+        hostTruncation: host.truncation(),
+        perf: performance.snapshot(),
+      },
       context: {
         session: view.session,
         archive: advisor.archive.state(view),
@@ -304,6 +407,24 @@ export function createController(options: ControllerOptions = {}): LightBoatCont
     });
   }
   const stale = () => fail('runtime', 'stale_expired');
+  let listing: Promise<void> = Promise.resolve();
+  function restoreReading() {
+    if (profile.hasReading && typography.state.userEnabled)
+      void typography.restore(profile.reading, listing, check, (missing) => profile.markMissing(missing));
+  }
+  function editOptions(edit: (base: ReadingOptions) => ReadingOptions | null): ActionResult {
+    if (!check()) return stale();
+    if (!typography.state.userEnabled) return fail('typography', 'access_denied');
+    const guard = profile.guardReading();
+    if (!guard.ok) return guard;
+    const base = profile.reading.options;
+    const options = attempt(() => edit(base), null);
+    if (!options) return fail('typography', 'invalid_input');
+    if (!check() || !typography.state.userEnabled || profile.reading.options !== base) return stale();
+    const accepted = profile.commitReading({ options });
+    if (accepted.ok) typography.applyReading(options);
+    return accepted;
+  }
   let saveSerial = 0;
   async function change(patch: Partial<LightBoatPreferences>): Promise<ActionResult> {
     if (!check()) return stale();
@@ -321,7 +442,8 @@ export function createController(options: ControllerOptions = {}): LightBoatCont
       pageOnlyFallback: false,
       lastSaveError: null,
     };
-    if (next.fluidityEnabled !== fluid.userEnabled) {
+    if (next.fluidityEnabled !== old.fluidityEnabled) {
+      observePeerRoot();
       fluid = { ...fluid, userEnabled: next.fluidityEnabled };
       dom.fluidityChanged();
     }
@@ -332,6 +454,7 @@ export function createController(options: ControllerOptions = {}): LightBoatCont
       next.fontSizePx !== typography.state.fontSizePx
     ) {
       typography.apply(next);
+      if (!old.typographyEnabled && next.typographyEnabled) restoreReading();
     }
     publish();
     const ok = await save;
@@ -358,11 +481,54 @@ export function createController(options: ControllerOptions = {}): LightBoatCont
   const business: LightBoatBusinessActions = {
     kind: 'business',
     ...performance.actions,
+    retryProfileSave: () => (check() ? profile.retry() : Promise.resolve(stale())),
+    setAvatarPolicy: (value) => {
+      if (!check()) return Promise.resolve(stale());
+      reviewPeers();
+      return profile.setAvatar(value);
+    },
+    disableFirstRunDefaults: () => (check() ? profile.disableDefaults() : Promise.resolve(stale())),
+    async refreshOverview() {
+      if (!check()) return stale();
+      reviewPeers();
+      return check() ? overview.refresh() : stale();
+    },
+    cancelOverview() {
+      if (check()) overview.cancel();
+    },
+    async startTrial(key) {
+      if (!check()) return stale();
+      if (!candidate(key)) return fail('fluidity', key === 'fluidity' ? 'unsupported' : 'invalid_input');
+      if (!profile.writable) return fail('config', 'access_denied');
+      reviewPeers();
+      if (!check() || !overview.eligible(key)) return stale();
+      return performance.startTrial(key);
+    },
+    async revertTrial(key) {
+      return check() && candidate(key) ? performance.revertTrial(key) : stale();
+    },
+    async keepTrial(key) {
+      if (!check() || !candidate(key)) return stale();
+      if (!profile.writable) return fail('config', 'access_denied');
+      reviewPeers();
+      return performance.keepTrial(key);
+    },
     setTelemetryEnabled(enabled) {
       return check() ? telemetry.enable(enabled) : stale();
     },
     setTrafficEnabled(enabled) {
-      return check() ? telemetry.traffic(enabled) : stale();
+      if (!check()) return stale();
+      if (enabled === false) {
+        trafficMarker = false;
+        const result = telemetry.traffic(false);
+        reviewPeers();
+        return result;
+      }
+      return telemetry.traffic(enabled, (marked) => {
+        trafficMarker = marked;
+        reviewPeers();
+        return !!peers.blocked.traffic;
+      });
     },
     clearTelemetry() {
       if (check()) telemetry.clear();
@@ -390,14 +556,18 @@ export function createController(options: ControllerOptions = {}): LightBoatCont
       if (!check()) return stale();
       if (!base.ok && base.error.code !== 'access_denied') return base;
       const next = await performance.reset();
-      return next.ok ? base : next;
+      if (!check()) return stale();
+      const reset = await profile.reset();
+      return !next.ok ? next : !reset.ok ? reset : base;
     },
     setFluidityEnabled(value) {
+      reviewPeers();
       return typeof value === 'boolean'
         ? change({ fluidityEnabled: value })
         : Promise.resolve(fail('fluidity', 'invalid_input'));
     },
     refreshContextSnapshot() {
+      reviewPeers();
       refreshSnapshot();
     },
     refreshHostTruncation() {
@@ -519,10 +689,25 @@ export function createController(options: ControllerOptions = {}): LightBoatCont
           nav.state.items.some((item) => item.originalIndex === input.originalIndex),
       );
     },
-    setTypographyLayers: (layers) => (check() ? typography.configure(layers) : Promise.resolve(stale())),
-    setReadingPreset: (preset) => (check() ? typography.preset(preset) : stale()),
-    setReadingOptions: (patch) => (check() ? typography.tune(patch) : stale()),
+    async setTypographyLayers(layers) {
+      reviewPeers();
+      if (!check()) return stale();
+      const guard = profile.guardReading();
+      if (!guard.ok) return guard;
+      const previous = profile.reading.layers;
+      const result = await typography.configure(layers, {
+        previous,
+        commit: (target, missing) =>
+          check() && profile.reading.layers === previous
+            ? profile.commitReading({ layers: target }, missing)
+            : stale(),
+      });
+      return check() ? result : stale();
+    },
+    setReadingPreset: (preset) => editOptions(() => readingPreset(preset)),
+    setReadingOptions: (patch) => editOptions((base) => readingPatch(base, patch)),
     async setTypographyEnabled(enabled) {
+      reviewPeers();
       if (!check()) return stale();
       if (typeof enabled !== 'boolean') return fail('typography', 'invalid_input');
       const version = ++styleVersion;
@@ -549,6 +734,8 @@ export function createController(options: ControllerOptions = {}): LightBoatCont
     async deleteLocalFont(id) {
       if (!check()) return stale();
       const result = await typography.remove(id);
+      if (result.ok && check() && localLayers(profile.reading.layers, true).some((item) => item.id === id))
+        profile.markMissing(true);
       if (result.ok && check() && prefs().selectedFontId === id) return change({ selectedFontId: null });
       return result;
     },
@@ -576,6 +763,9 @@ export function createController(options: ControllerOptions = {}): LightBoatCont
   };
   actions = Object.freeze(business);
   cleanup.push(
+    () => overview.destroy(),
+    () => avatar.destroy(),
+    () => profile.destroy(),
     () => telemetry.destroy(),
     () => scheduler.destroy(),
     () => hub.destroy(),
@@ -597,10 +787,23 @@ export function createController(options: ControllerOptions = {}): LightBoatCont
     }),
   );
   ready = true;
+  observePeerRoot();
+  syncAvatar();
+  performance.setBlocks(peers.blocked);
   publish();
   cleanup.push(
+    watchPeerSignals(host.doc, reviewPeers),
+    () => dropPeerRoot?.(),
+    host.observePeers(reviewPeers) ?? (() => {}),
     host.observe((event, key, args) => {
       if (!check()) return;
+      if (event === 'session' || event === 'account') {
+        avatarWaitingForLoad = true;
+        avatar.release();
+        overview.session();
+      }
+      if (event === 'loaded') avatarWaitingForLoad = false;
+      if (event === 'loaded' || event === 'account') reviewPeers();
       if (event === 'session' || event === 'account') telemetry.session();
       advisor.archive.event(event, key, args);
       if (event === 'session' || event === 'loaded' || event === 'account') performance.onSession();
@@ -626,6 +829,7 @@ export function createController(options: ControllerOptions = {}): LightBoatCont
     if (!check()) return;
     unwatch();
     unwatch = watchRoots(host.doc, rebind);
+    reviewPeers();
     const next = chatRoot(host.doc);
     if (next !== lastRoot) {
       lastRoot = next;
@@ -640,7 +844,16 @@ export function createController(options: ControllerOptions = {}): LightBoatCont
   cleanup.push(() => unwatch());
   void performance.refresh();
   if (!host.view().streaming) void nav.search();
-  void typography.list();
-  if (prefs().typographyEnabled && prefs().selectedFontId) void typography.select(prefs().selectedFontId);
+  listing = typography.list();
+  restoreReading();
+  if (prefs().typographyEnabled && prefs().selectedFontId) {
+    const version = styleVersion,
+      id = prefs().selectedFontId;
+    if (!profile.hasReading) void typography.select(id);
+    else
+      void listing.then(() => {
+        if (check() && version === styleVersion && prefs().selectedFontId === id) void typography.select(id);
+      });
+  }
   return controller;
 }

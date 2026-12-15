@@ -1,7 +1,7 @@
-import { s as ge, a as Q } from "./roots-sY3G9w5n.js";
+import { s as ge, a as Q } from "./roots-C2mPVAqH.js";
 import { f as ce } from "./results-Dtife7gz.js";
-import { L as S } from "./contract-Chm80AUm.js";
-import { f as we, a as xe } from "./copy-CHAe59Fl.js";
+import { L as S } from "./contract-DAptxm-C.js";
+import { f as we, a as xe } from "./copy-DguuLwXu.js";
 function $e(a, d) {
   let r, t, o = !1, E = 0;
   const k = /* @__PURE__ */ new Set(), C = () => !o && a.mode === "normal", _ = () => {
@@ -211,7 +211,7 @@ function Ee(a) {
         T = !0, x.disabled = !0, I(null);
         try {
           const l = await e.exitAndReloadRequired();
-          l.ok && l.persistenceStatus === "save_requested_debounced" ? I("已清除本页直通标记并请求宿主防抖保存，请手动刷新页面核对。", "info") : l.ok || I(`退出安全直通失败（宿主保存被拒）：${C(l.error)}`, "danger");
+          l.ok && l.persistenceStatus === "save_requested_debounced" ? I("已清除本页直通标记并请求酒馆保存，请刷新后核对。", "info") : l.ok || I(`退出安全直通失败（宿主保存被拒）：${C(l.error)}`, "danger");
         } finally {
           T = !1, x.disabled = !1;
         }

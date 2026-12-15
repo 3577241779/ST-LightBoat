@@ -18,10 +18,26 @@ export function CommandPaletteModal(props: CommandPaletteModalProps) {
   const { commands, onClose } = props;
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
+  const dialogRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const composingRef = useRef(false);
 
   useEffect(() => {
-    inputRef.current?.focus();
+    const input = inputRef.current;
+    input?.focus();
+    if (!input) return;
+    const onStart = () => {
+      composingRef.current = true;
+    };
+    const onEnd = () => {
+      composingRef.current = false;
+    };
+    input.addEventListener('compositionstart', onStart);
+    input.addEventListener('compositionend', onEnd);
+    return () => {
+      input.removeEventListener('compositionstart', onStart);
+      input.removeEventListener('compositionend', onEnd);
+    };
   }, []);
 
   const filtered = useMemo(() => {
@@ -46,12 +62,33 @@ export function CommandPaletteModal(props: CommandPaletteModalProps) {
     cmd.run();
   };
 
-  const handleKeyDown = (e: KeyboardEvent) => {
+  const handleDialogKeyDown = (e: KeyboardEvent) => {
     e.stopPropagation();
-    if (e.isComposing || e.keyCode === 229) return;
+    if (e.isComposing || e.keyCode === 229 || composingRef.current) return;
     if (e.key === 'Escape') {
       e.preventDefault();
       onClose();
+      return;
+    }
+    if (e.key === 'Tab' && dialogRef.current) {
+      const focusables = Array.from(
+        dialogRef.current.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+      );
+      if (focusables.length > 0) {
+        const first = focusables[0]!;
+        const last = focusables[focusables.length - 1]!;
+        const root = dialogRef.current.getRootNode() as Document | ShadowRoot;
+        const active = root.activeElement;
+        if (e.shiftKey && (active === first || active === dialogRef.current || active === null)) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && active === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
       return;
     }
     if (e.key === 'ArrowDown') {
@@ -64,8 +101,18 @@ export function CommandPaletteModal(props: CommandPaletteModalProps) {
       if (filtered.length > 0) setActiveIndex((i) => (i - 1 + filtered.length) % filtered.length);
       return;
     }
+    // 防止在关闭按钮或命令项上长按 Enter / Space 重复触发；普通非重复按键沿用按钮原生激活
+    if (e.repeat && (e.key === 'Enter' || e.key === ' ')) {
+      e.preventDefault();
+    }
+  };
+
+  const handleInputKeyDown = (e: KeyboardEvent) => {
+    if (e.isComposing || e.keyCode === 229 || composingRef.current) return;
     if (e.key === 'Enter') {
       e.preventDefault();
+      e.stopPropagation();
+      if (e.repeat) return;
       execute(filtered[activeIndex]);
     }
   };
@@ -79,11 +126,12 @@ export function CommandPaletteModal(props: CommandPaletteModalProps) {
       }}
     >
       <div
+        ref={dialogRef}
         class="lb-dialog"
         role="dialog"
         aria-modal="true"
         aria-labelledby="lb-palette-title"
-        onKeyDown={handleKeyDown}
+        onKeyDown={handleDialogKeyDown}
       >
         <div class="lb-dialog-head">
           <div>
@@ -111,9 +159,10 @@ export function CommandPaletteModal(props: CommandPaletteModalProps) {
             id="lb-palette-input"
             type="search"
             class="lb-input"
-            placeholder="输入关键词筛选（如：极速 / 网文 / 藏楼 / 回收站 / 透视）"
+            placeholder="输入关键词筛选（如：极速 / 网文 / 藏楼 / 回收站 / 高级诊断）"
             value={query}
             aria-label="搜索快捷命令"
+            onKeyDown={handleInputKeyDown}
             onInput={(e) => setQuery((e.currentTarget as HTMLInputElement).value)}
           />
 

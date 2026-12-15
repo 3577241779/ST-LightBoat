@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type {
+  CoexistenceState,
   FontBinding,
   FontId,
   InstanceGeneration,
   LightBoatBusinessActions,
   LocalFontSummary,
+  ProfileStatus,
   ReadingPreset,
   TypographyLayers,
   TypographyState,
@@ -16,20 +18,25 @@ import {
   formatError,
   formatFontStatus,
   formatGlyphEvidence,
+  formatPeerCapability,
+  formatPeerName,
+  formatProfilePersistence,
   formatReadingPreset,
 } from '../copy';
 
 export interface TypographyTabProps {
   readonly state: TypographyState;
+  readonly profileStatus: ProfileStatus;
+  readonly coexistence: CoexistenceState;
   readonly instanceGeneration: InstanceGeneration;
   readonly getActions: () => LightBoatBusinessActions | null;
   readonly onRequestDeleteFont: (font: LocalFontSummary, boundInLayers: boolean) => void;
 }
 
 const READING_PRESETS: readonly { readonly id: ReadingPreset; readonly desc: string }[] = [
-  { id: 'default', desc: '撤除阅读调整，恢复宿主默认' },
+  { id: 'default', desc: '撤除阅读调整，恢复酒馆默认' },
   { id: 'novel', desc: '段距 1.2em · 首行缩进 · 宽 720px' },
-  { id: 'soft_eye', desc: '段距 1.45em · 宽 680px（不改宿主配色）' },
+  { id: 'soft_eye', desc: '段距 1.45em · 宽 680px（不改酒馆配色）' },
   { id: 'compact_mobile', desc: '段距 0.55em · 紧凑手机排布' },
 ];
 
@@ -84,7 +91,13 @@ function isFontBoundInLayers(layers: TypographyLayers, fontId: FontId): boolean 
 }
 
 export function TypographyTab(props: TypographyTabProps) {
-  const { state, instanceGeneration, getActions, onRequestDeleteFont } = props;
+  const { state, profileStatus, coexistence, instanceGeneration, getActions, onRequestDeleteFont } = props;
+  // 按 A6 接线规范 §1.5：编辑期望配置读 profileStatus.reading，绝不拿回退后的有效层整包覆盖缺失字体绑定
+  const desiredLayers = profileStatus.reading.layers;
+  const desiredReading = profileStatus.reading.options;
+  const profileWritable = profileStatus.persistence !== 'readonly' && profileStatus.persistence !== 'conflict';
+  const canEditReading = state.userEnabled && profileWritable;
+
   const fileInputRef = useRef<HTMLInputElement>(null);
   const getActionsRef = useRef(getActions);
   const genRef = useRef(instanceGeneration);
@@ -102,19 +115,20 @@ export function TypographyTab(props: TypographyTabProps) {
   const [readingError, setReadingError] = useState<string | null>(null);
   const [precheckError, setPrecheckError] = useState<string | null>(null);
   const [busyToggle, setBusyToggle] = useState(false);
+  const [retryingSave, setRetryingSave] = useState(false);
 
-  const [customOpenDraft, setCustomOpenDraft] = useState(state.layers.custom.open);
-  const [customCloseDraft, setCustomCloseDraft] = useState(state.layers.custom.close);
-  const [gapDraft, setGapDraft] = useState(state.reading.gapEm !== null ? String(state.reading.gapEm) : '');
+  const [customOpenDraft, setCustomOpenDraft] = useState(desiredLayers.custom.open);
+  const [customCloseDraft, setCustomCloseDraft] = useState(desiredLayers.custom.close);
+  const [gapDraft, setGapDraft] = useState(desiredReading.gapEm !== null ? String(desiredReading.gapEm) : '');
   const [maxWidthDraft, setMaxWidthDraft] = useState(
-    state.reading.maxWidthPx !== null ? String(state.reading.maxWidthPx) : '',
+    desiredReading.maxWidthPx !== null ? String(desiredReading.maxWidthPx) : '',
   );
 
   const prevSizeRef = useRef(state.fontSizePx);
   const prevLhRef = useRef(state.lineHeight);
   const prevTxRef = useRef(state.txStatus);
-  const prevCustomRef = useRef(`${state.layers.custom.open}\0${state.layers.custom.close}`);
-  const prevReadingRef = useRef(`${state.reading.gapEm}\0${state.reading.maxWidthPx}`);
+  const prevCustomRef = useRef(`${desiredLayers.custom.open}\0${desiredLayers.custom.close}`);
+  const prevReadingRef = useRef(`${desiredReading.gapEm}\0${desiredReading.maxWidthPx}`);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -123,7 +137,6 @@ export function TypographyTab(props: TypographyTabProps) {
     };
   }, []);
 
-  // 实例代次变更时清掉本地残留错误草稿
   useEffect(() => {
     setStyleError(null);
     setLayerError(null);
@@ -131,7 +144,6 @@ export function TypographyTab(props: TypographyTabProps) {
     setPrecheckError(null);
   }, [instanceGeneration]);
 
-  // 核心事务状态变化（如新上传或删除完成）自动清除局部准入提示，绝不让旧提示压过最新核心状态（P1-09）
   useEffect(() => {
     if (prevTxRef.current !== state.txStatus) {
       prevTxRef.current = state.txStatus;
@@ -156,26 +168,31 @@ export function TypographyTab(props: TypographyTabProps) {
   }, [state.lineHeight]);
 
   useEffect(() => {
-    const sig = `${state.layers.custom.open}\0${state.layers.custom.close}`;
+    const sig = `${desiredLayers.custom.open}\0${desiredLayers.custom.close}`;
     if (prevCustomRef.current !== sig) {
       prevCustomRef.current = sig;
-      setCustomOpenDraft(state.layers.custom.open);
-      setCustomCloseDraft(state.layers.custom.close);
+      setCustomOpenDraft(desiredLayers.custom.open);
+      setCustomCloseDraft(desiredLayers.custom.close);
     }
-  }, [state.layers.custom.open, state.layers.custom.close]);
+  }, [desiredLayers.custom.open, desiredLayers.custom.close]);
 
   useEffect(() => {
-    const sig = `${state.reading.gapEm}\0${state.reading.maxWidthPx}`;
+    const sig = `${desiredReading.gapEm}\0${desiredReading.maxWidthPx}`;
     if (prevReadingRef.current !== sig) {
       prevReadingRef.current = sig;
-      setGapDraft(state.reading.gapEm !== null ? String(state.reading.gapEm) : '');
-      setMaxWidthDraft(state.reading.maxWidthPx !== null ? String(state.reading.maxWidthPx) : '');
+      setGapDraft(desiredReading.gapEm !== null ? String(desiredReading.gapEm) : '');
+      setMaxWidthDraft(desiredReading.maxWidthPx !== null ? String(desiredReading.maxWidthPx) : '');
     }
-  }, [state.reading.gapEm, state.reading.maxWidthPx]);
+  }, [desiredReading.gapEm, desiredReading.maxWidthPx]);
 
   const accountReady = state.account.status !== 'unknown';
   const appliedFont = state.fonts.find((f) => f.id === state.appliedFontId) ?? null;
   const requestedFont = state.fonts.find((f) => f.id === state.requestedFontId) ?? null;
+  const persistenceInfo = formatProfilePersistence(profileStatus.persistence);
+
+  const typoBlocked = (['typography', 'dialogue', 'reading'] as const)
+    .map((cap) => (coexistence.blocked[cap] ? [cap, coexistence.blocked[cap]!] as const : null))
+    .filter((x): x is readonly ['typography' | 'dialogue' | 'reading', NonNullable<CoexistenceState['blocked']['typography']>] => x !== null);
 
   const commitFontSize = async (raw: string) => {
     const acts = getActionsRef.current();
@@ -234,7 +251,6 @@ export function TypographyTab(props: TypographyTabProps) {
     setPrecheckError(null);
     const res = await acts.uploadLocalFont(file);
     if (!mountedRef.current) return;
-    // 仅当核心因账户未就绪或忙态拒绝且未覆写 txStatus 时展示临时准入提示；其余失败统一由核心 txStatus 驱动
     if (!res.ok && (res.error.code === 'access_denied' || res.error.code === 'busy')) {
       setPrecheckError(`上传「${file.name}」未受理：${formatError(res.error)}`);
     }
@@ -250,33 +266,40 @@ export function TypographyTab(props: TypographyTabProps) {
     if (!mountedRef.current) return;
     if (!res.ok) {
       setStyleError(formatError(res.error));
-      // 失败后将下拉值回滚到当前真实请求/生效值，避免 DOM 与状态分裂（P1-09）
       selectEl.value = state.requestedFontId ?? '';
     }
   };
 
   const submitLayers = async (mutator: (draft: TypographyLayers) => TypographyLayers) => {
+    if (!profileWritable) {
+      setLayerError(persistenceInfo.detail);
+      return;
+    }
     const acts = getActionsRef.current();
     if (!acts) return;
     const startGen = genRef.current;
     setLayerError(null);
     setLayerBusy(true);
-    const next = mutator(cloneLayers(state.layers));
+    const next = mutator(cloneLayers(desiredLayers));
     const res = await acts.setTypographyLayers(next);
     if (!mountedRef.current || genRef.current !== startGen) return;
     setLayerBusy(false);
     if (!res.ok && res.error.code !== 'stale_expired') {
       setLayerError(
         res.error.code === 'invalid_input'
-          ? '分层参数无效（自定义界定符两端需 1–16 个 Unicode 标点/符号，禁止 < > \\），已保留上一套生效配置。'
+          ? '自定义符号不符合要求（前后各填 1–16 个标点或符号，不能用 < > \\），已保留之前的设置。'
           : formatError(res.error),
       );
-      setCustomOpenDraft(state.layers.custom.open);
-      setCustomCloseDraft(state.layers.custom.close);
+      setCustomOpenDraft(desiredLayers.custom.open);
+      setCustomCloseDraft(desiredLayers.custom.close);
     }
   };
 
   const applyPreset = (preset: ReadingPreset) => {
+    if (!profileWritable) {
+      setReadingError(persistenceInfo.detail);
+      return;
+    }
     const acts = getActionsRef.current();
     if (!acts) return;
     setReadingError(null);
@@ -285,14 +308,18 @@ export function TypographyTab(props: TypographyTabProps) {
   };
 
   const patchReading = (patch: Parameters<LightBoatBusinessActions['setReadingOptions']>[0]) => {
+    if (!profileWritable) {
+      setReadingError(persistenceInfo.detail);
+      return;
+    }
     const acts = getActionsRef.current();
     if (!acts) return;
     setReadingError(null);
     const res = acts.setReadingOptions(patch);
     if (!res.ok) {
       setReadingError(formatError(res.error));
-      setGapDraft(state.reading.gapEm !== null ? String(state.reading.gapEm) : '');
-      setMaxWidthDraft(state.reading.maxWidthPx !== null ? String(state.reading.maxWidthPx) : '');
+      setGapDraft(desiredReading.gapEm !== null ? String(desiredReading.gapEm) : '');
+      setMaxWidthDraft(desiredReading.maxWidthPx !== null ? String(desiredReading.maxWidthPx) : '');
     }
   };
 
@@ -304,7 +331,7 @@ export function TypographyTab(props: TypographyTabProps) {
     }
     const n = Number(trimmed);
     if (!Number.isFinite(n) || n < 0.4 || n > 2) {
-      setReadingError('段落间距需在 0.4–2.0 em 之间，留空跟随宿主。');
+      setReadingError('段落间距需在 0.4–2.0 em 之间，留空跟随酒馆。');
       return;
     }
     patchReading({ gapEm: n });
@@ -318,25 +345,34 @@ export function TypographyTab(props: TypographyTabProps) {
     }
     const n = Number(trimmed);
     if (!Number.isFinite(n) || n < 560 || n > 960) {
-      setReadingError('最大阅读宽需在 560–960 px 之间，留空跟随宿主。');
+      setReadingError('最大阅读宽需在 560–960 px 之间，留空跟随酒馆。');
       return;
     }
     patchReading({ maxWidthPx: n });
   };
 
-  const renderBindingOptions = (allowNull: boolean) => (
-    <>
-      {allowNull ? <option value="">跟随上方正文字体</option> : null}
-      <option value="system:sans">系统无衬线 (Sans)</option>
-      <option value="system:serif">系统衬线 (Serif)</option>
-      <option value="system:mono">系统等宽 (Mono)</option>
-      {state.fonts.map((f) => (
-        <option key={f.id} value={`local:${f.id}`}>
-          本地：{f.displayName} ({f.format.toUpperCase()})
-        </option>
-      ))}
-    </>
-  );
+  const renderBindingOptions = (allowNull: boolean, current: FontBinding | null) => {
+    const missingLocalId =
+      current && current.kind === 'local' && !state.fonts.some((f) => f.id === current.id)
+        ? current.id
+        : null;
+    return (
+      <>
+        {allowNull ? <option value="">跟随上方正文字体</option> : null}
+        <option value="system:sans">系统无衬线</option>
+        <option value="system:serif">系统衬线</option>
+        <option value="system:mono">系统等宽</option>
+        {missingLocalId ? (
+          <option value={`local:${missingLocalId}`}>（已缺失的本地字体，当前使用备用）</option>
+        ) : null}
+        {state.fonts.map((f) => (
+          <option key={f.id} value={`local:${f.id}`}>
+            本地：{f.displayName} ({f.format.toUpperCase()})
+          </option>
+        ))}
+      </>
+    );
+  };
 
   const statusTone =
     state.registrationStatus === 'registered'
@@ -347,7 +383,6 @@ export function TypographyTab(props: TypographyTabProps) {
           ? undefined
           : 'danger';
 
-  // 合法 CSS font-family（严禁拼入 inherit，否则整条声明被浏览器丢弃，P1-09）
   const previewStyle: Record<string, string> = {};
   if (state.userEnabled && appliedFont) {
     previewStyle['fontFamily'] = `"${appliedFont.internalFamily}", system-ui, -apple-system, sans-serif`;
@@ -361,13 +396,13 @@ export function TypographyTab(props: TypographyTabProps) {
 
   return (
     <>
-      {/* 1. 主控开关 + 原正文字体 + 字号行高 */}
-      <section class="lb-card" aria-label="安心字体主控与排版">
+      {/* 1. 主控开关 + 持久化状态 + 原正文字体 + 字号行高 */}
+      <section class="lb-card" aria-label="阅读排版与字体总开关">
         <div class="lb-switch-row">
           <div>
-            <h2 class="lb-card-title">启用安心字体与沉浸排版</h2>
+            <h2 class="lb-card-title">开启阅读排版与字体</h2>
             <p class="lb-card-desc">
-              仅作用于通过安全白名单核验的普通正文段落，绝不覆盖图标、代码、表格、SVG 或互动卡片；关闭后立即撤除高级层与阅读样式。
+              只改普通聊天文字，不会动图标、代码、表格或互动卡片。关闭后马上恢复原样，设置会按当前账户自动请求保存。
             </p>
           </div>
           <button
@@ -396,20 +431,70 @@ export function TypographyTab(props: TypographyTabProps) {
 
         <div class="lb-row-top">
           <span class="lb-badge lb-num" data-tone="accent">
-            正文样式段落 {state.appliedParagraphCount}
+            已调整 {state.appliedParagraphCount} 段文字
           </span>
-          <span class="lb-badge lb-num">安全跳过楼层 {state.skippedMessageCount}</span>
+          <span class="lb-badge lb-num">安全跳过 {state.skippedMessageCount} 条</span>
           <span class="lb-badge" data-tone={statusTone}>
             {formatFontStatus(state.registrationStatus)}
           </span>
-          <span class="lb-badge">字形证据：{formatGlyphEvidence(state.glyphEvidence)}</span>
+          <span class="lb-badge">字体状态：{formatGlyphEvidence(state.glyphEvidence)}</span>
+          <span class="lb-badge" data-tone={persistenceInfo.tone}>
+            保存：{persistenceInfo.label}
+          </span>
         </div>
+
+        <div
+          class="lb-banner"
+          data-tone={
+            profileStatus.persistence === 'conflict'
+              ? 'danger'
+              : profileStatus.persistence === 'page_only' || profileStatus.persistence === 'readonly'
+                ? 'warn'
+                : 'success'
+          }
+        >
+          <span>{persistenceInfo.detail}</span>
+          {profileStatus.persistence === 'page_only' ? (
+            <div class="lb-toolbar">
+              <button
+                type="button"
+                class="lb-btn"
+                disabled={retryingSave}
+                onClick={async () => {
+                  const acts = getActionsRef.current();
+                  if (!acts || retryingSave) return;
+                  setRetryingSave(true);
+                  const res = await acts.retryProfileSave();
+                  if (!mountedRef.current) return;
+                  setRetryingSave(false);
+                  if (!res.ok) setStyleError(formatError(res.error));
+                }}
+              >
+                {retryingSave ? '正在重试…' : '重试保存'}
+              </button>
+            </div>
+          ) : null}
+        </div>
+
+        {profileStatus.missingFont ? (
+          <div class="lb-banner" data-tone="warn" role="status">
+            部分已选的本地字体不可用，当前正使用备用字体（原绑定已保留；如需改用其他字体请在下方重新选择，重新上传文件会生成新编号，也需重新绑定）。
+          </div>
+        ) : null}
+
+        {typoBlocked.length > 0 ? (
+          <div class="lb-banner" data-tone="info" role="status">
+            {typoBlocked
+              .map(([cap, peer]) => `「${formatPeerCapability(cap)}」已由${formatPeerName(peer)}接管，轻舟已自动让开`)
+              .join('；')}
+          </div>
+        ) : null}
 
         <div class="lb-field">
           <label class="lb-label" for="lb-body-font">
-            <span>正文字体（本机上传）</span>
+            <span>正文字体（我的字体）</span>
             <span class="lb-hint">
-              当前生效：{state.userEnabled && appliedFont ? appliedFont.displayName : '跟随主题'}
+              当前生效：{state.userEnabled && appliedFont ? appliedFont.displayName : '跟随酒馆主题'}
             </span>
           </label>
           <select
@@ -419,7 +504,7 @@ export function TypographyTab(props: TypographyTabProps) {
             disabled={!accountReady || !state.userEnabled}
             onChange={(e) => void handleSelectFont(e)}
           >
-            <option value="">跟随主题</option>
+            <option value="">跟随酒馆主题</option>
             {state.fonts.map((font) => (
               <option key={font.id} value={font.id}>
                 {font.displayName} ({font.format.toUpperCase()} · {formatBytes(font.sizeBytes)})
@@ -427,7 +512,7 @@ export function TypographyTab(props: TypographyTabProps) {
             ))}
           </select>
           {!state.userEnabled ? (
-            <span class="lb-hint">请先开启上方「启用安心字体」开关，再配置正文字体、五层排版与沉浸阅读。</span>
+            <span class="lb-hint">请先打开上方总开关，再调整字体、分区字体和阅读预设。</span>
           ) : null}
         </div>
 
@@ -435,8 +520,8 @@ export function TypographyTab(props: TypographyTabProps) {
           <div class="lb-banner" data-tone="danger">
             <span class="lb-banner-title">
               {appliedFont && requestedFont && appliedFont.id !== requestedFont.id
-                ? `切换至「${requestedFont.displayName}」失败，当前仍保持「${appliedFont.displayName}」生效`
-                : '字体注册未完成'}
+                ? `切换到「${requestedFont.displayName}」失败，仍保留「${appliedFont.displayName}」`
+                : '字体加载未成功'}
             </span>
             <span>{formatError(state.registrationError)}</span>
           </div>
@@ -515,7 +600,7 @@ export function TypographyTab(props: TypographyTabProps) {
 
         <div class="lb-field">
           <div class="lb-label">
-            <span>纯文本样例预览</span>
+            <span>纯文字预览</span>
             <button
               type="button"
               class="lb-btn"
@@ -537,17 +622,23 @@ export function TypographyTab(props: TypographyTabProps) {
         </div>
       </section>
 
-      {/* 2. 5 层安全字体栈（本页内存状态） */}
-      <section class="lb-card" aria-label="五层安全字体排版">
+      {/* 2. 分区字体（按当前账户保存） */}
+      <section class="lb-card" aria-label="分区字体设置">
         <div class="lb-card-head">
           <div>
-            <h2 class="lb-card-title">五层安全字体栈（本页生效）</h2>
+            <h2 class="lb-card-title">分区字体（按账户保存）</h2>
             <p class="lb-card-desc">
-              L3 对话与 L5 自定义仅处理终态无选区的纯文本单段，流式生成、编辑、混排与互动卡自动保守退让，撤回零残留。
+              对话与自定义符号字体只在消息生成完后生效；正在生成、编辑或带卡片的消息会自动跳过。
             </p>
           </div>
           {layerBusy ? <span class="lb-badge" data-tone="accent">应用中…</span> : null}
         </div>
+
+        {!profileWritable ? (
+          <div class="lb-banner" data-tone="warn" role="status">
+            当前配置处于只读或冲突保护状态，分区字体编辑已禁用（不会改动页面排版，也不会覆盖原配置）。
+          </div>
+        ) : null}
 
         {layerError ? (
           <div class="lb-banner" data-tone="danger" role="alert">
@@ -556,15 +647,15 @@ export function TypographyTab(props: TypographyTabProps) {
         ) : null}
 
         <div class="lb-list" role="list">
-          {/* L1 全局安全回退 */}
+          {/* 1. 标题与名字 */}
           <div class="lb-row" role="listitem">
             <div class="lb-row-main">
               <div class="lb-row-top">
                 <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
                   <input
                     type="checkbox"
-                    checked={state.layers.global.enabled}
-                    disabled={!state.userEnabled || layerBusy}
+                    checked={desiredLayers.global.enabled}
+                    disabled={!canEditReading || layerBusy}
                     onChange={(e) =>
                       void submitLayers((d) => ({
                         ...d,
@@ -572,39 +663,39 @@ export function TypographyTab(props: TypographyTabProps) {
                       }))
                     }
                   />
-                  <span class="lb-row-name">L1 界面安全回退</span>
+                  <span class="lb-row-name">标题与名字</span>
                 </label>
-                {state.layers.global.font.kind === 'local' ? (
-                  <span class="lb-badge">证据：{formatGlyphEvidence(state.layerEvidence.global)}</span>
+                {desiredLayers.global.font.kind === 'local' ? (
+                  <span class="lb-badge">状态：{formatGlyphEvidence(state.layerEvidence.global)}</span>
                 ) : null}
               </div>
-              <span class="lb-hint">仅匹配安全标题、作者名与合格正文，不替换全部界面或图标字体。</span>
+              <span class="lb-hint">只改标题、角色名和聊天文字，不改按钮和图标。</span>
             </div>
             <div class="lb-row-actions">
               <select
-                aria-label="L1 界面回退字体"
+                aria-label="标题与名字字体"
                 class="lb-select"
-                value={encodeBinding(state.layers.global.font)}
-                disabled={!state.userEnabled || layerBusy}
+                value={encodeBinding(desiredLayers.global.font)}
+                disabled={!canEditReading || layerBusy}
                 onChange={(e) => {
                   const nextFont = decodeBinding((e.currentTarget as HTMLSelectElement).value, false)!;
                   void submitLayers((d) => ({ ...d, global: { ...d.global, font: nextFont } }));
                 }}
               >
-                {renderBindingOptions(false)}
+                {renderBindingOptions(false, desiredLayers.global.font)}
               </select>
             </div>
           </div>
 
-          {/* L2 合格正文 */}
+          {/* 2. 聊天正文 */}
           <div class="lb-row" role="listitem">
             <div class="lb-row-main">
               <div class="lb-row-top">
                 <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
                   <input
                     type="checkbox"
-                    checked={state.layers.body.enabled}
-                    disabled={!state.userEnabled || layerBusy}
+                    checked={desiredLayers.body.enabled}
+                    disabled={!canEditReading || layerBusy}
                     onChange={(e) =>
                       void submitLayers((d) => ({
                         ...d,
@@ -612,39 +703,39 @@ export function TypographyTab(props: TypographyTabProps) {
                       }))
                     }
                   />
-                  <span class="lb-row-name">L2 合格普通正文</span>
+                  <span class="lb-row-name">聊天正文</span>
                 </label>
-                {state.layers.body.font?.kind === 'local' ? (
-                  <span class="lb-badge">证据：{formatGlyphEvidence(state.layerEvidence.body)}</span>
+                {desiredLayers.body.font?.kind === 'local' ? (
+                  <span class="lb-badge">状态：{formatGlyphEvidence(state.layerEvidence.body)}</span>
                 ) : null}
               </div>
-              <span class="lb-hint">默认唯一开启层；字号与行高仅在正文层开启时生效。</span>
+              <span class="lb-hint">默认开启，字号和行高只在这里生效。</span>
             </div>
             <div class="lb-row-actions">
               <select
-                aria-label="L2 正文字体绑定"
+                aria-label="聊天正文字体绑定"
                 class="lb-select"
-                value={encodeBinding(state.layers.body.font)}
-                disabled={!state.userEnabled || layerBusy}
+                value={encodeBinding(desiredLayers.body.font)}
+                disabled={!canEditReading || layerBusy}
                 onChange={(e) => {
                   const nextFont = decodeBinding((e.currentTarget as HTMLSelectElement).value, true);
                   void submitLayers((d) => ({ ...d, body: { ...d.body, font: nextFont } }));
                 }}
               >
-                {renderBindingOptions(true)}
+                {renderBindingOptions(true, desiredLayers.body.font)}
               </select>
             </div>
           </div>
 
-          {/* L3 对话引号 */}
+          {/* 3. 对话（引号内文字） */}
           <div class="lb-row" role="listitem">
             <div class="lb-row-main">
               <div class="lb-row-top">
                 <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
                   <input
                     type="checkbox"
-                    checked={state.layers.dialogue.enabled}
-                    disabled={!state.userEnabled || layerBusy}
+                    checked={desiredLayers.dialogue.enabled}
+                    disabled={!canEditReading || layerBusy}
                     onChange={(e) =>
                       void submitLayers((d) => ({
                         ...d,
@@ -652,13 +743,13 @@ export function TypographyTab(props: TypographyTabProps) {
                       }))
                     }
                   />
-                  <span class="lb-row-name">L3 对话引号（“” ‘’ 「」 『』 «»）</span>
+                  <span class="lb-row-name">对话（引号内文字）</span>
                 </label>
                 <label style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '12px' }}>
                   <input
                     type="checkbox"
-                    checked={state.layers.dialogue.bold}
-                    disabled={!state.userEnabled || layerBusy}
+                    checked={desiredLayers.dialogue.bold}
+                    disabled={!canEditReading || layerBusy}
                     onChange={(e) =>
                       void submitLayers((d) => ({
                         ...d,
@@ -666,38 +757,38 @@ export function TypographyTab(props: TypographyTabProps) {
                       }))
                     }
                   />
-                  加粗 (600)
+                  加粗
                 </label>
-                {state.layers.dialogue.font.kind === 'local' ? (
-                  <span class="lb-badge">证据：{formatGlyphEvidence(state.layerEvidence.dialogue)}</span>
+                {desiredLayers.dialogue.font.kind === 'local' ? (
+                  <span class="lb-badge">状态：{formatGlyphEvidence(state.layerEvidence.dialogue)}</span>
                 ) : null}
               </div>
-              <span class="lb-hint">含界定符，不跨段不嵌套，单段超 16,384 字符或 96 处匹配自动退让。</span>
+              <span class="lb-hint">支持 “” ‘’ 「」 『』 «»；特别长的段落会自动跳过。</span>
             </div>
             <div class="lb-row-actions">
               <select
-                aria-label="L3 对话引号字体"
+                aria-label="对话引号字体"
                 class="lb-select"
-                value={encodeBinding(state.layers.dialogue.font)}
-                disabled={!state.userEnabled || layerBusy}
+                value={encodeBinding(desiredLayers.dialogue.font)}
+                disabled={!canEditReading || layerBusy}
                 onChange={(e) => {
                   const nextFont = decodeBinding((e.currentTarget as HTMLSelectElement).value, false)!;
                   void submitLayers((d) => ({ ...d, dialogue: { ...d.dialogue, font: nextFont } }));
                 }}
               >
-                {renderBindingOptions(false)}
+                {renderBindingOptions(false, desiredLayers.dialogue.font)}
               </select>
             </div>
           </div>
 
-          {/* L4 Unicode 多语种分槽 */}
+          {/* 4. 中英数字分开设置 */}
           <div class="lb-row" role="listitem" style={{ flexDirection: 'column', alignItems: 'stretch' }}>
             <div class="lb-row-top">
               <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
                 <input
                   type="checkbox"
-                  checked={state.layers.unicode.enabled}
-                  disabled={!state.userEnabled || layerBusy}
+                  checked={desiredLayers.unicode.enabled}
+                  disabled={!canEditReading || layerBusy}
                   onChange={(e) =>
                     void submitLayers((d) => ({
                       ...d,
@@ -705,82 +796,82 @@ export function TypographyTab(props: TypographyTabProps) {
                     }))
                   }
                 />
-                <span class="lb-row-name">L4 Unicode 多语种分字栈</span>
+                <span class="lb-row-name">中英数字分开设置</span>
               </label>
-              <span class="lb-hint">按 CJK / 拉丁 / 数字与标点优先于正文栈，零额外 DOM 切分。</span>
+              <span class="lb-hint">中文、英文和数字分别指定字体，不拆分段落。</span>
             </div>
             <div class="lb-form-grid" style={{ marginTop: '6px' }}>
               <div class="lb-field">
                 <label class="lb-label" for="lb-u-cjk">
-                  <span>中文 CJK</span>
-                  {state.layers.unicode.cjk.kind === 'local' ? (
+                  <span>中文</span>
+                  {desiredLayers.unicode.cjk.kind === 'local' ? (
                     <span class="lb-hint">{formatGlyphEvidence(state.layerEvidence.cjk)}</span>
                   ) : null}
                 </label>
                 <select
                   id="lb-u-cjk"
                   class="lb-select"
-                  value={encodeBinding(state.layers.unicode.cjk)}
-                  disabled={!state.userEnabled || layerBusy}
+                  value={encodeBinding(desiredLayers.unicode.cjk)}
+                  disabled={!canEditReading || layerBusy}
                   onChange={(e) => {
                     const nextFont = decodeBinding((e.currentTarget as HTMLSelectElement).value, false)!;
                     void submitLayers((d) => ({ ...d, unicode: { ...d.unicode, cjk: nextFont } }));
                   }}
                 >
-                  {renderBindingOptions(false)}
+                  {renderBindingOptions(false, desiredLayers.unicode.cjk)}
                 </select>
               </div>
               <div class="lb-field">
                 <label class="lb-label" for="lb-u-latin">
-                  <span>拉丁 Latin</span>
-                  {state.layers.unicode.latin.kind === 'local' ? (
+                  <span>英文</span>
+                  {desiredLayers.unicode.latin.kind === 'local' ? (
                     <span class="lb-hint">{formatGlyphEvidence(state.layerEvidence.latin)}</span>
                   ) : null}
                 </label>
                 <select
                   id="lb-u-latin"
                   class="lb-select"
-                  value={encodeBinding(state.layers.unicode.latin)}
-                  disabled={!state.userEnabled || layerBusy}
+                  value={encodeBinding(desiredLayers.unicode.latin)}
+                  disabled={!canEditReading || layerBusy}
                   onChange={(e) => {
                     const nextFont = decodeBinding((e.currentTarget as HTMLSelectElement).value, false)!;
                     void submitLayers((d) => ({ ...d, unicode: { ...d.unicode, latin: nextFont } }));
                   }}
                 >
-                  {renderBindingOptions(false)}
+                  {renderBindingOptions(false, desiredLayers.unicode.latin)}
                 </select>
               </div>
               <div class="lb-field">
                 <label class="lb-label" for="lb-u-digits">
-                  <span>数字与标点 Digits</span>
-                  {state.layers.unicode.digits.kind === 'local' ? (
+                  <span>数字与标点</span>
+                  {desiredLayers.unicode.digits.kind === 'local' ? (
                     <span class="lb-hint">{formatGlyphEvidence(state.layerEvidence.digits)}</span>
                   ) : null}
                 </label>
                 <select
                   id="lb-u-digits"
                   class="lb-select"
-                  value={encodeBinding(state.layers.unicode.digits)}
-                  disabled={!state.userEnabled || layerBusy}
+                  value={encodeBinding(desiredLayers.unicode.digits)}
+                  disabled={!canEditReading || layerBusy}
                   onChange={(e) => {
                     const nextFont = decodeBinding((e.currentTarget as HTMLSelectElement).value, false)!;
                     void submitLayers((d) => ({ ...d, unicode: { ...d.unicode, digits: nextFont } }));
                   }}
                 >
-                  {renderBindingOptions(false)}
+                  {renderBindingOptions(false, desiredLayers.unicode.digits)}
                 </select>
               </div>
             </div>
           </div>
 
-          {/* L5 自定义成对界定符 */}
+          {/* 5. 自定义符号 */}
           <div class="lb-row" role="listitem" style={{ flexDirection: 'column', alignItems: 'stretch' }}>
             <div class="lb-row-top">
               <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
                 <input
                   type="checkbox"
-                  checked={state.layers.custom.enabled}
-                  disabled={!state.userEnabled || layerBusy}
+                  checked={desiredLayers.custom.enabled}
+                  disabled={!canEditReading || layerBusy}
                   onChange={(e) =>
                     void submitLayers((d) => ({
                       ...d,
@@ -793,41 +884,41 @@ export function TypographyTab(props: TypographyTabProps) {
                     }))
                   }
                 />
-                <span class="lb-row-name">L5 自定义界定符（字面匹配，无正则）</span>
+                <span class="lb-row-name">自定义符号（如【】或 *）</span>
               </label>
-              {state.layers.custom.font.kind === 'local' ? (
-                <span class="lb-badge">证据：{formatGlyphEvidence(state.layerEvidence.custom)}</span>
+              {desiredLayers.custom.font.kind === 'local' ? (
+                <span class="lb-badge">状态：{formatGlyphEvidence(state.layerEvidence.custom)}</span>
               ) : null}
             </div>
             <div class="lb-toolbar" style={{ marginTop: '6px' }}>
               <input
                 type="text"
                 class="lb-input lb-num"
-                aria-label="自定义起始界定符"
-                placeholder="起始符（如 【 或 *）"
+                aria-label="自定义起始符号"
+                placeholder="起始符（如 【）"
                 maxLength={16}
                 style={{ width: '110px', flex: '0 0 auto' }}
                 value={customOpenDraft}
-                disabled={!state.userEnabled || layerBusy}
+                disabled={!canEditReading || layerBusy}
                 onInput={(e) => setCustomOpenDraft((e.currentTarget as HTMLInputElement).value)}
               />
               <input
                 type="text"
                 class="lb-input lb-num"
-                aria-label="自定义结束界定符"
-                placeholder="结束符（如 】 或 *）"
+                aria-label="自定义结束符号"
+                placeholder="结束符（如 】）"
                 maxLength={16}
                 style={{ width: '110px', flex: '0 0 auto' }}
                 value={customCloseDraft}
-                disabled={!state.userEnabled || layerBusy}
+                disabled={!canEditReading || layerBusy}
                 onInput={(e) => setCustomCloseDraft((e.currentTarget as HTMLInputElement).value)}
               />
               <select
-                aria-label="L5 自定义界定符字体"
+                aria-label="自定义符号字体"
                 class="lb-select"
                 style={{ flex: '1 1 140px' }}
-                value={encodeBinding(state.layers.custom.font)}
-                disabled={!state.userEnabled || layerBusy}
+                value={encodeBinding(desiredLayers.custom.font)}
+                disabled={!canEditReading || layerBusy}
                 onChange={(e) => {
                   const nextFont = decodeBinding((e.currentTarget as HTMLSelectElement).value, false)!;
                   void submitLayers((d) => ({
@@ -836,12 +927,12 @@ export function TypographyTab(props: TypographyTabProps) {
                   }));
                 }}
               >
-                {renderBindingOptions(false)}
+                {renderBindingOptions(false, desiredLayers.custom.font)}
               </select>
               <button
                 type="button"
                 class="lb-btn"
-                disabled={!state.userEnabled || layerBusy}
+                disabled={!canEditReading || layerBusy}
                 onClick={() =>
                   void submitLayers((d) => ({
                     ...d,
@@ -849,27 +940,33 @@ export function TypographyTab(props: TypographyTabProps) {
                   }))
                 }
               >
-                应用界定符
+                应用符号
               </button>
             </div>
-            <span class="lb-hint">两端各 1–16 个 Unicode 标点或符号，禁止 &lt; &gt; \，同起点自定义优先于引号。</span>
+            <span class="lb-hint">前后各填 1–16 个标点或符号，不能用 &lt; &gt; \。</span>
           </div>
         </div>
       </section>
 
-      {/* 3. 网文级沉浸阅读与细项微调 */}
+      {/* 3. 沉浸阅读预设（按账户保存） */}
       <section class="lb-card" aria-label="沉浸阅读模式与预设">
         <div class="lb-card-head">
           <div>
-            <h2 class="lb-card-title">沉浸阅读模式（本页生效）</h2>
+            <h2 class="lb-card-title">沉浸阅读（按账户保存）</h2>
             <p class="lb-card-desc">
-              仅施加轻舟自有样式类，绝不删除宿主 DOM，也不覆盖宿主配色；关闭安心字体总开关即撤除。
+              只调整间距和排布，不删除任何内容，也不改酒馆原本配色；关闭上方总开关即恢复原样。
             </p>
           </div>
-          <span class="lb-badge" data-tone={state.reading.preset !== 'default' ? 'accent' : undefined}>
-            基准预设：{formatReadingPreset(state.reading.preset)}
+          <span class="lb-badge" data-tone={desiredReading.preset !== 'default' ? 'accent' : undefined}>
+            基准预设：{formatReadingPreset(desiredReading.preset)}
           </span>
         </div>
+
+        {!profileWritable ? (
+          <div class="lb-banner" data-tone="warn" role="status">
+            当前配置处于只读或冲突保护状态，沉浸阅读编辑已禁用（页面排布与配置均保持原样）。
+          </div>
+        ) : null}
 
         {readingError ? (
           <div class="lb-banner" data-tone="danger" role="alert">
@@ -883,10 +980,10 @@ export function TypographyTab(props: TypographyTabProps) {
               key={p.id}
               type="button"
               class="lb-btn"
-              data-variant={state.reading.preset === p.id ? 'primary' : undefined}
-              aria-pressed={state.reading.preset === p.id}
+              data-variant={desiredReading.preset === p.id ? 'primary' : undefined}
+              aria-pressed={desiredReading.preset === p.id}
               title={p.desc}
-              disabled={!state.userEnabled}
+              disabled={!canEditReading}
               onClick={() => applyPreset(p.id)}
             >
               {formatReadingPreset(p.id)}
@@ -898,7 +995,7 @@ export function TypographyTab(props: TypographyTabProps) {
           <div class="lb-field">
             <label class="lb-label" for="lb-reading-gap">
               <span>段落间距 (em)</span>
-              <span class="lb-hint lb-num">0.4–2.0，留空跟随宿主</span>
+              <span class="lb-hint lb-num">0.4–2.0，留空跟随酒馆</span>
             </label>
             <input
               id="lb-reading-gap"
@@ -908,9 +1005,9 @@ export function TypographyTab(props: TypographyTabProps) {
               max={2}
               step="0.05"
               class="lb-input lb-num"
-              placeholder="跟随宿主"
+              placeholder="跟随酒馆"
               value={gapDraft}
-              disabled={!state.userEnabled}
+              disabled={!canEditReading}
               onInput={(e) => setGapDraft((e.currentTarget as HTMLInputElement).value)}
               onBlur={() => commitGap(gapDraft)}
               onKeyDown={(e) => {
@@ -922,7 +1019,7 @@ export function TypographyTab(props: TypographyTabProps) {
           <div class="lb-field">
             <label class="lb-label" for="lb-reading-width">
               <span>最大阅读宽 (px)</span>
-              <span class="lb-hint lb-num">560–960，留空跟随宿主</span>
+              <span class="lb-hint lb-num">560–960，留空跟随酒馆</span>
             </label>
             <input
               id="lb-reading-width"
@@ -932,9 +1029,9 @@ export function TypographyTab(props: TypographyTabProps) {
               max={960}
               step="10"
               class="lb-input lb-num"
-              placeholder="跟随宿主"
+              placeholder="跟随酒馆"
               value={maxWidthDraft}
-              disabled={!state.userEnabled}
+              disabled={!canEditReading}
               onInput={(e) => setMaxWidthDraft((e.currentTarget as HTMLInputElement).value)}
               onBlur={() => commitMaxWidth(maxWidthDraft)}
               onKeyDown={(e) => {
@@ -948,8 +1045,8 @@ export function TypographyTab(props: TypographyTabProps) {
           <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
             <input
               type="checkbox"
-              checked={state.reading.indent}
-              disabled={!state.userEnabled}
+              checked={desiredReading.indent}
+              disabled={!canEditReading}
               onChange={(e) => patchReading({ indent: (e.currentTarget as HTMLInputElement).checked })}
             />
             <span>首行缩进 2em</span>
@@ -957,8 +1054,8 @@ export function TypographyTab(props: TypographyTabProps) {
           <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
             <input
               type="checkbox"
-              checked={state.reading.compactAvatar}
-              disabled={!state.userEnabled}
+              checked={desiredReading.compactAvatar}
+              disabled={!canEditReading}
               onChange={(e) => patchReading({ compactAvatar: (e.currentTarget as HTMLInputElement).checked })}
             />
             <span>紧凑头像</span>
@@ -966,8 +1063,8 @@ export function TypographyTab(props: TypographyTabProps) {
           <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
             <input
               type="checkbox"
-              checked={state.reading.hideTimestamp}
-              disabled={!state.userEnabled}
+              checked={desiredReading.hideTimestamp}
+              disabled={!canEditReading}
               onChange={(e) => patchReading({ hideTimestamp: (e.currentTarget as HTMLInputElement).checked })}
             />
             <span>隐藏非必要时间戳</span>
@@ -975,8 +1072,8 @@ export function TypographyTab(props: TypographyTabProps) {
           <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
             <input
               type="checkbox"
-              checked={state.reading.softBorder}
-              disabled={!state.userEnabled}
+              checked={desiredReading.softBorder}
+              disabled={!canEditReading}
               onChange={(e) => patchReading({ softBorder: (e.currentTarget as HTMLInputElement).checked })}
             />
             <span>弱化消息边框</span>
@@ -984,13 +1081,13 @@ export function TypographyTab(props: TypographyTabProps) {
         </div>
       </section>
 
-      {/* 4. 本机字体库（保留 #lb-font-library 与既有回归不变量） */}
-      <section id="lb-font-library" class="lb-card" aria-label="本机字体库">
+      {/* 4. 我的字体库（保留 #lb-font-library 与既有回归不变量） */}
+      <section id="lb-font-library" class="lb-card" aria-label="我的字体库">
         <div class="lb-card-head">
           <div>
-            <h2 class="lb-card-title">本机字体库（仅存当前账户分区）</h2>
+            <h2 class="lb-card-title">我的字体（只存当前账户）</h2>
             <p class="lb-card-desc">
-              支持 {LIGHTBOAT_LIMITS.fontAllowedExtensions.join(' / ')}，单文件上限 30 MiB，按需注册、关闭即撤引用。
+              支持 {LIGHTBOAT_LIMITS.fontAllowedExtensions.join(' / ')}，单个不超过 30 MiB，关闭总开关后立刻释放占用。
             </p>
           </div>
           <div>
@@ -1009,7 +1106,7 @@ export function TypographyTab(props: TypographyTabProps) {
               disabled={!accountReady || state.txStatus.status === 'uploading' || state.txStatus.status === 'deleting'}
               onClick={() => fileInputRef.current?.click()}
             >
-              {state.txStatus.status === 'uploading' ? '上传校验中…' : '上传本地字体'}
+              {state.txStatus.status === 'uploading' ? '上传中…' : '上传字体'}
             </button>
           </div>
         </div>
@@ -1022,7 +1119,7 @@ export function TypographyTab(props: TypographyTabProps) {
 
         {precheckError ? (
           <div class="lb-banner" data-tone="danger" role="alert">
-            <span class="lb-banner-title">字体库操作未受理</span>
+            <span class="lb-banner-title">字体操作未受理</span>
             <span>{precheckError}</span>
           </div>
         ) : state.txStatus.status === 'failed' ? (
@@ -1035,17 +1132,17 @@ export function TypographyTab(props: TypographyTabProps) {
         ) : state.txStatus.status === 'succeeded' ? (
           <div class="lb-banner" data-tone="success">
             {state.txStatus.action === 'upload'
-              ? '字体已通过校验并写入本机字体库，开启「启用安心字体」后即可在上方下拉中选择使用。'
-              : '已从本机字体库删除该字体。'}
+              ? '字体已上传，打开上方总开关后即可在下拉菜单中选用。'
+              : '已从我的字体库删除该字体。'}
           </div>
         ) : null}
 
         {state.fonts.length === 0 ? (
-          <div class="lb-empty">当前账户尚未上传本机字体文件。</div>
+          <div class="lb-empty">当前账户尚未上传字体文件。</div>
         ) : (
           <div class="lb-list" role="list">
             {state.fonts.map((font) => {
-              const boundInLayers = isFontBoundInLayers(state.layers, font.id);
+              const boundInLayers = isFontBoundInLayers(desiredLayers, font.id);
               return (
                 <div key={font.id} class="lb-row" role="listitem">
                   <div class="lb-row-main">
@@ -1060,7 +1157,7 @@ export function TypographyTab(props: TypographyTabProps) {
                       ) : null}
                       {boundInLayers ? (
                         <span class="lb-badge" data-tone="accent">
-                          分层已绑定
+                          分区已选用
                         </span>
                       ) : null}
                     </div>

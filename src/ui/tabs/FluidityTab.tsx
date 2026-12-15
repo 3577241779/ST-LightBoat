@@ -1,8 +1,11 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type {
+  CoexistenceState,
   FluidityState,
   InstanceGeneration,
   LightBoatBusinessActions,
+  TrialCapability,
+  TrialState,
 } from '../../types/contract';
 import type { ModuleId, PerfFeature, PerfPreset, ThemeMode } from '../../types/perfPorts';
 import {
@@ -12,22 +15,28 @@ import {
   formatModulePhase,
   formatModuleReason,
   formatMotionReason,
+  formatPeerCapability,
+  formatPeerName,
   formatPerfPreset,
   formatThemeMode,
+  formatTrialCapability,
   formatTruncation,
   formatTruncationReason,
 } from '../copy';
 
 export interface FluidityTabProps {
   readonly state: FluidityState;
+  readonly coexistence: CoexistenceState;
+  readonly trials: Readonly<Record<TrialCapability, TrialState>>;
   readonly instanceGeneration: InstanceGeneration;
+  readonly onNavigateOverview?: () => void;
   readonly getActions: () => LightBoatBusinessActions | null;
 }
 
 const PRESETS: readonly { readonly id: PerfPreset; readonly title: string; readonly desc: string }[] = [
-  { id: 'conservative', title: '保守', desc: '仅纯文本减绘，其余增强全关' },
-  { id: 'balanced', title: '均衡', desc: '防抢滚 + 历史卡片原位视觉折叠' },
-  { id: 'aggressive', title: '极速', desc: '补楼 + 协作暂停 + 代码折叠/特效降压' },
+  { id: 'conservative', title: '保守', desc: '其余增强全关，手动按需开启' },
+  { id: 'balanced', title: '均衡', desc: '生成不抢滚动 + 旧卡片折叠' },
+  { id: 'aggressive', title: '极速', desc: '自动加载 + 协作暂停 + 折叠长代码/减特效' },
 ];
 
 const THEMES: readonly ThemeMode[] = ['auto', 'dark', 'warm', 'high-contrast'];
@@ -35,9 +44,15 @@ const MODULE_IDS: readonly ModuleId[] = ['history', 'truncation', 'stream', 'car
 const KEEP_OPTIONS = [1, 2, 3, 4, 5] as const;
 
 export function FluidityTab(props: FluidityTabProps) {
-  const { state, instanceGeneration, getActions } = props;
+  const { state, coexistence, trials, instanceGeneration, onNavigateOverview, getActions } = props;
   const p = state.perf;
   const prefs = p.preferences;
+  const activeTrialCaps = (['coverCards', 'streamGuard', 'foldCode'] as const).filter(
+    (cap) => trials[cap].phase !== 'idle',
+  );
+  const fluidBlocked = (['fluidity', 'autoHistory', 'foldCode', 'avatar'] as const)
+    .map((cap) => (coexistence.blocked[cap] ? ([cap, coexistence.blocked[cap]!] as const) : null))
+    .filter((x): x is readonly ['fluidity' | 'autoHistory' | 'foldCode' | 'avatar', NonNullable<CoexistenceState['blocked']['fluidity']>] => x !== null);
 
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [actionAlert, setActionAlert] = useState<string | null>(null);
@@ -79,7 +94,11 @@ export function FluidityTab(props: FluidityTabProps) {
       const res = await fn(acts);
       if (!mountedRef.current || genRef.current !== callGen) return;
       if (!res.ok) {
-        setActionAlert(formatError(res.error));
+        if (res.error?.code === 'busy' && activeTrialCaps.length > 0) {
+          setActionAlert('当前有总览试用生效中，暂不能直接切换长期档位；请先回「总览」撤销或保留试用。');
+        } else {
+          setActionAlert(formatError(res.error));
+        }
       }
     } finally {
       inFlightRef.current = false;
@@ -109,19 +128,48 @@ export function FluidityTab(props: FluidityTabProps) {
 
   return (
     <>
-      {/* 1. 性能总档位与模块实效总览 */}
-      <section class="lb-card" aria-label="性能总档位与模块状态">
+      {/* 1. 流畅档位与模块状态 */}
+      <section class="lb-card" aria-label="流畅档位与模块状态">
         <div class="lb-card-head">
           <div>
-            <h2 class="lb-card-title">性能总档位（申请档 vs 实效分账）</h2>
+            <h2 class="lb-card-title">流畅档位</h2>
             <p class="lb-card-desc">
-              切档仅重置对应增强开关，保留外观主题、卡片保留数 K、纯文本减绘与已单独申请的首屏托管，绝不自动授权静态媒体释放或隐藏楼层。
+              切换档位只调整下面的增强开关，不会隐藏消息、不会删除图片，也不会自动开启屏幕外大图卸载。
             </p>
           </div>
           <span class="lb-badge" data-tone="accent">
             当前：{formatPerfPreset(prefs.perfPreset)}
           </span>
         </div>
+
+        {activeTrialCaps.length > 0 ? (
+          <div class="lb-banner" data-tone="warn" role="status">
+            <span class="lb-banner-title">
+              当前有 {activeTrialCaps.length} 项本页试用正在运行（长期档位仍为「{formatPerfPreset(prefs.perfPreset)}」）
+            </span>
+            <span>
+              本页试用：{activeTrialCaps.map((cap) => `「${formatTrialCapability(cap)}」`).join('、')}。试用期间需先处理试用后再调整长期档位。
+            </span>
+            {onNavigateOverview ? (
+              <div class="lb-toolbar">
+                <button type="button" class="lb-btn" onClick={onNavigateOverview}>
+                  回总览处理试用
+                </button>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+
+        {fluidBlocked.length > 0 ? (
+          <div class="lb-banner" data-tone="info" role="status">
+            <span class="lb-banner-title">已自动让开其他插件接管的功能</span>
+            <span>
+              {fluidBlocked
+                .map(([cap, peer]) => `「${formatPeerCapability(cap)}」已由${formatPeerName(peer)}接管`)
+                .join('；')}
+            </span>
+          </div>
+        ) : null}
 
         <div class="lb-preset-grid" role="group" aria-label="性能总档位选择">
           {PRESETS.map((item) => (
@@ -146,7 +194,7 @@ export function FluidityTab(props: FluidityTabProps) {
           </div>
         ) : p.persistenceStatus === 'save_requested_debounced' ? (
           <div class="lb-banner" data-tone="info" role="status">
-            <span>增强偏好已请求宿主防抖保存（不承诺已落盘，刷新后请核对）。</span>
+            <span>增强偏好已请求酒馆保存（是否写入磁盘以酒馆实际保存为准，刷新后请核对）。</span>
           </div>
         ) : null}
 
@@ -168,7 +216,7 @@ export function FluidityTab(props: FluidityTabProps) {
                     ? 'success'
                     : 'default';
             return (
-              <div key={id} class="lb-mod-pill">
+              <div key={id} class="lb-mod-pill" data-lb-module={id} data-lb-phase={mod.phase}>
                 <div class="lb-row-top">
                   <span class="lb-metric-label">{formatModuleLabel(id)}</span>
                   <span class="lb-badge" data-tone={tone}>
@@ -188,13 +236,13 @@ export function FluidityTab(props: FluidityTabProps) {
         </div>
       </section>
 
-      {/* 2. 历史纯文本减绘（独立保留 v0.1 开关与末 4 楼保护） */}
-      <section class="lb-card" aria-label="历史纯文本减绘设置">
+      {/* 2. 历史纯文本离屏减负（默认关闭，保留手动开关与末 4 条保护） */}
+      <section class="lb-card" aria-label="历史纯文本离屏减负设置">
         <div class="lb-switch-row">
           <div>
-            <h2 class="lb-card-title">启用历史纯文本减绘（独立保护末 4 楼）</h2>
+            <h2 class="lb-card-title">屏幕外纯文字减负（默认关闭）</h2>
             <p class="lb-card-desc">
-              仅对远离视口、非末 4 条且经核验为纯文本的历史楼层正文施加离屏减绘；含互动卡片、iframe、媒体或编辑中的楼层自动跳过。
+              对远离屏幕、非最新 4 条的纯文字旧消息减少绘制；带互动卡片、图片或正在编辑的消息自动跳过。纯文字长聊实测收益不稳定，默认关闭；手动开启后会记住本次选择并请求保存。
             </p>
           </div>
           <button
@@ -215,11 +263,11 @@ export function FluidityTab(props: FluidityTabProps) {
 
         <div class="lb-row-top">
           <span class="lb-badge" data-tone={state.browserSupported ? 'success' : 'warn'}>
-            {state.browserSupported ? '浏览器支持 content-visibility' : '当前内核不支持'}
+            {state.browserSupported ? '浏览器支持' : '当前浏览器不支持'}
           </span>
           {state.streamingDeferred ? (
             <span class="lb-badge" data-tone="warn">
-              流式生成期主动退让中
+              生成中，暂时停用
             </span>
           ) : null}
         </div>
@@ -278,7 +326,10 @@ export function FluidityTab(props: FluidityTabProps) {
 
         <div class="lb-switch-row">
           <div>
-            <div class="lb-row-name">均衡 · 历史独立卡片视觉折叠</div>
+            <div class="lb-row-name">
+              均衡 · 历史独立卡片视觉折叠
+              {trials.coverCards.phase !== 'idle' ? '（本页试用中）' : ''}
+            </div>
             <p class="lb-card-desc">
               离开两屏且稳定后在安全兄弟位展示占位条，原节点留在原位保留表单与高度；保守档下关闭。
             </p>
@@ -303,7 +354,7 @@ export function FluidityTab(props: FluidityTabProps) {
           <div>
             <div class="lb-row-name">极速 A · 协作卡片暂停协议</div>
             <p class="lb-card-desc">
-              仅向明确声明协作协议的卡片请求暂停并收 ACK，撤回由原所有者恢复；需极速档且开启视觉折叠。
+              仅向明确声明协作协议的卡片请求暂停，在对方已确认暂停后生效，恢复时交还原卡片；需极速档且开启视觉折叠。
             </p>
           </div>
           <button
@@ -326,7 +377,7 @@ export function FluidityTab(props: FluidityTabProps) {
           <div>
             <div class="lb-row-name">极速 B · 可重取静态大图释放（需单独显式授权）</div>
             <p class="lb-card-desc">
-              仅对同源静态大 JPEG 释放 src 以减轻离屏负载，展开或回看时将重新加载原图；切档不会自动勾选。
+              仅对同源静态大 JPEG 临时卸载大图地址以减轻离屏负载，展开或回看时将重新加载原图；切档不会自动勾选。
             </p>
           </div>
           <button
@@ -351,7 +402,7 @@ export function FluidityTab(props: FluidityTabProps) {
             <span class="lb-metric-val lb-num">{p.cards.covered}</span>
           </div>
           <div class="lb-metric">
-            <span class="lb-metric-label">已 ACK 协作暂停</span>
+            <span class="lb-metric-label">对方已确认暂停</span>
             <span class="lb-metric-val lb-num">{p.cards.suspended}</span>
           </div>
           <div class="lb-metric">
@@ -382,9 +433,11 @@ export function FluidityTab(props: FluidityTabProps) {
       <section class="lb-card" aria-label="流式防抢滚与局部特效">
         <div class="lb-switch-row">
           <div>
-            <h2 class="lb-card-title">流式防抢滚保护</h2>
+            <h2 class="lb-card-title">
+              流式防抢滚保护{trials.streamGuard.phase !== 'idle' ? '（本页试用中）' : ''}
+            </h2>
             <p class="lb-card-desc">
-              优先利用酒馆原生滚动锁；仅在真实上滑手势与已排队底写冲突的极短窗内短租聊天滚动写入，不改任何原型。
+              优先配合酒馆原生滚动锁；仅在你主动上翻阅读并与自动滚底冲突时临时护住滚动位置，不修改浏览器原生对象。
             </p>
           </div>
           <button
@@ -417,10 +470,10 @@ export function FluidityTab(props: FluidityTabProps) {
           ) : null}
           {p.stream.leased ? (
             <span class="lb-badge" data-tone="warn">
-              短租防回底中
+              临时防回底保护中
             </span>
           ) : null}
-          <span class="lb-badge lb-num">已拦截底写 {p.stream.blockedWrites} 次</span>
+          <span class="lb-badge lb-num">已拦回底 {p.stream.blockedWrites} 次</span>
           {p.stream.showFollow ? (
             <button
               type="button"
@@ -438,7 +491,7 @@ export function FluidityTab(props: FluidityTabProps) {
           ) : null}
         </div>
         <p class="lb-hint" style={{ margin: 0 }}>
-          说明：拦截底写次数仅反映手势冲突防护，不等同于帧率提升。
+          说明：拦回底次数仅反映手势冲突防护，不等同于帧率提升。
         </p>
 
         {p.stream.reason ? (
@@ -451,7 +504,10 @@ export function FluidityTab(props: FluidityTabProps) {
 
         <div class="lb-switch-row">
           <div>
-            <div class="lb-row-name">折叠超长稳定代码块（&gt;260px，保留复制与键盘展开）</div>
+            <div class="lb-row-name">
+              折叠超长稳定代码块（&gt;260px，保留复制与键盘展开）
+              {trials.foldCode.phase !== 'idle' ? '（本页试用中）' : ''}
+            </div>
             <span class="lb-hint lb-num">当前已折叠：{p.effects.folded} 块</span>
           </div>
           <button

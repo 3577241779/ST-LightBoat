@@ -1,7 +1,7 @@
 import { a as v, r as k, b as J } from "./results-Dtife7gz.js";
-import { f as A } from "./createController-X2pM9A6k.js";
-import { g as Z } from "./stHost-8mBbKUjq.js";
-import { u as Y } from "./roots-sY3G9w5n.js";
+import { f as A } from "./createController-CM06bbAS.js";
+import { g as Z } from "./stHost-uLujGXz4.js";
+import { u as V } from "./roots-C2mPVAqH.js";
 class $ {
   constructor(e, i, s) {
     this.epoch = i, this.old = s, this.file = e.chatId, this.actor = e.characterId, this.group = e.groupId, this.chat = e.chat, this.prefix = e.chat?.slice(0, -1) ?? [], this.index = this.prefix.length, this.tail = e.chat?.at(-1);
@@ -87,10 +87,10 @@ class X {
     };
   }
 }
-const V = 80, ee = ".bai-bai-toolkit-long-chat-bottom-anchor";
+const Y = 80, ee = ".bai-bai-toolkit-long-chat-bottom-anchor";
 function P(t, e) {
   const i = t.chatElement(), s = t.document.defaultView, g = s && Reflect.get(s, "jQuery"), r = typeof g == "function" && Reflect.get(g, "fn");
-  return !k(i) || i.length !== 1 || i[0] !== e || !k(r) || typeof r.jquery != "string" || !r.jquery.startsWith("3.") || Object.getPrototypeOf(i) !== r || typeof r.scrollTop != "function" || Object.hasOwn(i, "scrollTop") || !Object.isExtensible(i) || i.scrollTop !== r.scrollTop || Y(t.document, i) !== e ? null : i;
+  return !k(i) || i.length !== 1 || i[0] !== e || !k(r) || typeof r.jquery != "string" || !r.jquery.startsWith("3.") || Object.getPrototypeOf(i) !== r || typeof r.scrollTop != "function" || Object.hasOwn(i, "scrollTop") || !Object.isExtensible(i) || i.scrollTop !== r.scrollTop || V(t.document, i) !== e ? null : i;
 }
 function te(t) {
   const e = {};
@@ -103,13 +103,13 @@ function ie(t, e, i, s) {
   if (!e()) return null;
   const { wrapper: g, slot: r } = te(t.scrollTop);
   if (Object.hasOwn(t, "scrollTop")) return null;
-  const b = () => {
+  const m = () => {
     const o = Object.getOwnPropertyDescriptor(t, "scrollTop");
     return o?.value === g && o.configurable && o.writable && !o.enumerable;
   };
-  return r.guard = (o, d) => v(() => !!b() && e(), !1) ? o === t && d.length === 1 && typeof d[0] == "number" && d[0] === t[0].scrollHeight && v(i, !1) : (v(s, void 0), !1), e() ? (Object.defineProperty(t, "scrollTop", { value: g, configurable: !0, writable: !0 }), () => (delete r.guard, !!b() && Reflect.deleteProperty(t, "scrollTop"))) : null;
+  return r.guard = (o, d) => v(() => !!m() && e(), !1) ? o === t && d.length === 1 && typeof d[0] == "number" && d[0] === t[0].scrollHeight && v(i, !1) : (v(s, void 0), !1), e() ? (Object.defineProperty(t, "scrollTop", { value: g, configurable: !0, writable: !0 }), () => (delete r.guard, !!m() && Reflect.deleteProperty(t, "scrollTop"))) : null;
 }
-function R(t, e) {
+function I(t, e) {
   const i = t.ownerDocument;
   if (!(e instanceof Element) || !t.contains(e) || i.getSelection()?.isCollapsed === !1 || i.querySelector('dialog[open],[aria-modal="true"]:not([hidden])') || e.closest(
     'input,textarea,button,select,[contenteditable="true"],[role="dialog"],[role="slider"],.swipe_left,.swipe_right'
@@ -122,11 +122,11 @@ function R(t, e) {
 }
 function j(t, e) {
   const i = t.document;
-  if (!t.valid() || e !== t.root() || !e.isConnected || Y(i, t.chatElement()) !== e)
+  if (!t.valid() || e !== t.root() || !e.isConnected || V(i, t.chatElement()) !== e)
     return "stale";
   if (i.visibilityState === "hidden") return "background";
   const s = t.context().powerUserSettings;
-  return !k(s) || s.waifuMode !== !1 || s.auto_scroll_chat_to_bottom !== !0 ? "unsupported" : e.querySelector(ee) || i.defaultView && Reflect.get(i.defaultView, "__stChatRenderOptimizerLoaded") ? "owner_conflict" : e.clientHeight <= 0 || t.arbiter.op !== "idle" || Z(i) || e.querySelector(".edit_textarea,.reasoning_edit_textarea") || !R(e, e) ? "busy" : null;
+  return !k(s) || s.waifuMode !== !1 || s.auto_scroll_chat_to_bottom !== !0 ? "unsupported" : e.querySelector(ee) ? "owner_conflict" : e.clientHeight <= 0 || t.arbiter.op !== "idle" || Z(i) || e.querySelector(".edit_textarea,.reasoning_edit_textarea") || !I(e, e) ? "busy" : null;
 }
 function S(t) {
   const e = t.processor();
@@ -137,30 +137,30 @@ function S(t) {
 function se(t, e) {
   const i = new X(), s = v(() => P(t, e), null), g = s?.scrollTop;
   let r;
-  const b = /* @__PURE__ */ new WeakSet();
+  const m = /* @__PURE__ */ new WeakSet();
   let o;
   const d = () => !r || t.valid() && r.current(t.context(), t.loadEpoch());
-  let x, f, y, l = !0, n = 0, p = -1, u = null, E, I;
+  let x, f, y, l = !0, n = 0, p = -1, u = null, E, R;
   const M = () => e.scrollHeight - e.clientHeight - e.scrollTop;
   function h() {
     const a = i.state(!!u);
     l && (!x || Object.keys(a).some((c) => a[c] !== x?.[c])) && (x = a, t.emit(a));
   }
-  function C() {
-    E?.(), E = void 0, clearTimeout(I), I = void 0;
+  function N() {
+    E?.(), E = void 0, clearTimeout(R), R = void 0;
     const a = u;
     u = null, a && !v(a, !1) && i.trip("owner_conflict");
   }
-  function m() {
-    n = 0, i.cancelGesture(), C();
+  function b() {
+    n = 0, i.cancelGesture(), N();
   }
   function T(a) {
-    m(), i.trip(a), h();
+    b(), i.trip(a), h();
   }
   function W() {
     if (!l || !i.active(S(t)) || !t.generating()) return;
     if (!d()) return T("stale");
-    m();
+    b();
     const a = j(t, e);
     if (a === "busy") return;
     if (a) return T(a);
@@ -169,15 +169,15 @@ function se(t, e) {
     const w = P(t, e), O = t.context().chat;
     if (!w || w !== s || w.scrollTop !== g || !O?.length || !O.at(-1))
       return T("owner_conflict");
-    const U = w.scrollTop, z = O.length, Q = O.at(-1), G = t.arbiter.streamEpoch, B = Date.now() + V, H = () => {
+    const U = w.scrollTop, Q = O.length, z = O.at(-1), G = t.arbiter.streamEpoch, B = Date.now() + Y, H = () => {
       if (!l || !c() || !d() || Date.now() >= B || G !== t.arbiter.streamEpoch || !i.active(S(t)) || !t.generating() || j(t, e) || t.chatElement() !== w || Object.getPrototypeOf(w)?.scrollTop !== U)
         return !1;
       const _ = t.context().chat;
-      return _ === O && _.length === z && _.at(-1) === Q;
+      return _ === O && _.length === Q && _.at(-1) === z;
     };
     p = G;
     const F = () => {
-      G !== t.arbiter.streamEpoch ? (m(), h()) : T("owner_conflict");
+      G !== t.arbiter.streamEpoch ? (b(), h()) : T("owner_conflict");
     };
     if (u = v(
       () => ie(
@@ -193,7 +193,7 @@ function se(t, e) {
       null
     ), !u) return T("owner_conflict");
     const K = () => {
-      C(), h();
+      N(), h();
     };
     E = A(() => {
       if (!v(H, !1)) {
@@ -201,21 +201,21 @@ function se(t, e) {
         return;
       }
       E = A(K);
-    }), I = setTimeout(K, V), h();
+    }), R = setTimeout(K, Y), h();
   }
-  function L() {
+  function q() {
     if (!l || !i.active(S(t))) return;
     i.observe(e.scrollTop, M(), Date.now() < n);
     const a = i.state(!!u);
-    Math.abs(M()) < 5 ? (m(), t.arbiter.op === "idle" && t.arbiter.intent === "reading" && t.arbiter.user("follow")) : a.reading && t.arbiter.op === "idle" && t.arbiter.intent !== "reading" && t.arbiter.user("reading"), h();
+    Math.abs(M()) < 5 ? (b(), t.arbiter.op === "idle" && t.arbiter.intent === "reading" && t.arbiter.user("follow")) : a.reading && t.arbiter.op === "idle" && t.arbiter.intent !== "reading" && t.arbiter.user("reading"), h();
   }
-  function N() {
-    o && b.add(o), o = void 0, r = void 0;
+  function C() {
+    o && m.add(o), o = void 0, r = void 0;
   }
   function D() {
-    N(), clearTimeout(y), f?.(), f = void 0, m(), i.end(), h();
+    C(), clearTimeout(y), f?.(), f = void 0, b(), i.end(), h();
   }
-  function q() {
+  function L() {
     if (!l || !t.valid() || !t.generating()) {
       D();
       return;
@@ -224,48 +224,48 @@ function se(t, e) {
       D();
       return;
     }
-    y = setTimeout(q, 1e3);
+    y = setTimeout(L, 1e3);
   }
   return h(), {
     up: W,
     cancel() {
-      m(), h();
+      b(), h();
     },
-    scroll: L,
+    scroll: q,
     end: D,
     trip: T,
     start(a, c) {
       if (a || !l) return;
-      m(), clearTimeout(y), y = setTimeout(q, 1e3);
+      b(), clearTimeout(y), y = setTimeout(L, 1e3);
       const w = !!r && !o;
-      N(), i.start(), c === "regenerate" && (w || !t.valid() ? i.trip("stale") : r = new $(t.context(), t.loadEpoch(), t.processor())), t.arbiter.stream(), h();
+      C(), i.start(), c === "regenerate" && (w || !t.valid() ? i.trip("stale") : r = new $(t.context(), t.loadEpoch(), t.processor())), t.arbiter.stream(), h();
     },
     deleted(a) {
       if (l) {
         if (!r || o || !d() || !r.remove(a)) return T("stale");
-        m(), h();
+        b(), h();
       }
     },
     token(a) {
       if (!l) return;
       const c = S(t);
-      if (c && b.has(c) || r && (!c || !d() || !r.accept(c, a))) {
-        m(), i.trip("stale"), f ??= A(() => {
+      if (c && m.has(c) || r && (!c || !d() || !r.accept(c, a))) {
+        b(), i.trip("stale"), f ??= A(() => {
           f = void 0, h();
         });
         return;
       }
-      !c || !i.token(c) || (o && b.add(o), o = c, t.arbiter.stream(), f ??= A(() => {
-        f = void 0, l && (u && p !== t.arbiter.streamEpoch && m(), h());
+      !c || !i.token(c) || (o && m.add(o), o = c, t.arbiter.stream(), f ??= A(() => {
+        f = void 0, l && (u && p !== t.arbiter.streamEpoch && b(), h());
       }));
     },
     follow() {
-      if (!l || (m(), j(t, e))) return !1;
+      if (!l || (b(), j(t, e))) return !1;
       const a = P(t, e);
       if (!a || a !== s || a.scrollTop !== g) return !1;
       t.arbiter.user("follow");
       const c = t.arbiter.write(() => a.scrollTop(e.scrollHeight));
-      return c && (E = A(L)), h(), c;
+      return c && (E = A(q)), h(), c;
     },
     dispose() {
       l = !1, D();
@@ -277,7 +277,7 @@ function oe(t) {
   if (!e || !i || !s || !s.GENERATION_STARTED || !s.STREAM_TOKEN_RECEIVED || !g)
     return t.emit({ ...new X().state(!1), reason: "unsupported" }), { follow: () => !1, dispose: () => {
     } };
-  const r = se(t, e), b = [];
+  const r = se(t, e), m = [];
   let o = !1;
   const d = (l, n) => {
     const p = s[l];
@@ -285,10 +285,10 @@ function oe(t) {
       const u = (...E) => {
         o || v(() => n(...E), void 0);
       };
-      b.push(() => i.removeListener(p, u)), i.on(p, u);
+      m.push(() => i.removeListener(p, u)), i.on(p, u);
     }
   }, x = new AbortController(), f = { signal: x.signal, passive: !0 }, y = () => {
-    o = !0, x.abort(), r.dispose(), J(b);
+    o = !0, x.abort(), r.dispose(), J(m);
   };
   try {
     d("GENERATION_STARTED", (n, p, u) => r.start(u === !0, n)), d("STREAM_TOKEN_RECEIVED", r.token), d("GENERATION_STOPPED", r.end), d("GENERATION_ENDED", () => {
@@ -296,13 +296,13 @@ function oe(t) {
     }), d("CHAT_CHANGED", r.end), d("MESSAGE_DELETED", r.deleted), e.addEventListener("scroll", r.scroll, f), e.addEventListener(
       "wheel",
       (n) => {
-        !n.isTrusted || n.ctrlKey || n.metaKey || n.defaultPrevented || Math.abs(n.deltaX) >= Math.abs(n.deltaY) || !R(e, n.target) || (n.deltaY < 0 ? r.up() : r.cancel());
+        !n.isTrusted || n.ctrlKey || n.metaKey || n.defaultPrevented || Math.abs(n.deltaX) >= Math.abs(n.deltaY) || !I(e, n.target) || (n.deltaY < 0 ? r.up() : r.cancel());
       },
       f
     ), e.addEventListener(
       "keydown",
       (n) => {
-        !n.isTrusted || n.defaultPrevented || n.isComposing || n.metaKey || n.ctrlKey || n.altKey || !R(e, n.target) || (["Home", "PageUp", "ArrowUp"].includes(n.key) ? r.up() : ["End", "PageDown", "ArrowDown"].includes(n.key) && r.cancel());
+        !n.isTrusted || n.defaultPrevented || n.isComposing || n.metaKey || n.ctrlKey || n.altKey || !I(e, n.target) || (["Home", "PageUp", "ArrowUp"].includes(n.key) ? r.up() : ["End", "PageDown", "ArrowDown"].includes(n.key) && r.cancel());
       },
       f
     );
@@ -310,7 +310,7 @@ function oe(t) {
     e.addEventListener(
       "pointerdown",
       (n) => {
-        if (l = null, r.cancel(), !n.isTrusted || !n.isPrimary || !R(e, n.target)) return;
+        if (l = null, r.cancel(), !n.isTrusted || !n.isPrimary || !I(e, n.target)) return;
         const p = n.pointerType === "mouse" && n.target === e && n.offsetX >= e.clientWidth;
         (p || n.pointerType === "touch") && (l = { x: n.clientX, y: n.clientY, id: n.pointerId, bar: p });
       },
@@ -348,7 +348,7 @@ function oe(t) {
   }
 }
 export {
-  R as acceptsInput,
+  I as acceptsInput,
   ie as installScrollLease,
   oe as mountStream,
   se as streamGuard

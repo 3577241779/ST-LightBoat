@@ -1,9 +1,9 @@
 {
   "name": "st-lightboat",
-  "version": "0.2.0-rc",
+  "version": "0.5.0",
   "private": true,
   "type": "module",
-  "description": "轻舟 (ST-LightBoat) - 独立轻量、零篡改的 SillyTavern 前端体验优化扩展",
+  "description": "轻舟 (ST-LightBoat) - 微内核、零篡改的 SillyTavern 纯前端全能体验优化扩展",
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest run",

@@ -1,6 +1,6 @@
 import { attempt } from './results';
 
-type Policy = 'classification' | 'layout';
+type Policy = 'classification' | 'layout' | 'peerClass';
 type Listener = (records: readonly MutationRecord[]) => void;
 type Resize = (entry: ResizeObserverEntry) => void;
 type Group = { observer: MutationObserver; listeners: Set<Listener> };
@@ -61,13 +61,20 @@ export class DomObserverHub {
               attributeOldValue: true,
               attributeFilter: ['is_system', 'mesid'],
             }
-          : {
-              childList: true,
-              subtree: true,
-              attributes: true,
-              attributeOldValue: true,
-              characterData: true,
-            };
+          : policy === 'peerClass'
+            ? {
+                subtree: true,
+                attributes: true,
+                attributeOldValue: true,
+                attributeFilter: ['class'],
+              }
+            : {
+                childList: true,
+                subtree: true,
+                attributes: true,
+                attributeOldValue: true,
+                characterData: true,
+              };
       observer.observe(root, options);
       group = { observer, listeners };
       groups.set(policy, group);

@@ -78,7 +78,7 @@ export function TelemetryTab(props: TelemetryTabProps) {
     if (!res.ok) {
       setTelemetryError(
         res.error.code === 'unsupported'
-          ? '当前宿主未暴露可订阅的生成事件，遥测保持关闭。'
+          ? '当前酒馆未提供可观察的生成事件，记录保持关闭。'
           : formatError(res.error),
       );
     }
@@ -92,7 +92,7 @@ export function TelemetryTab(props: TelemetryTabProps) {
     if (!res.ok) {
       setTrafficError(
         res.error.code === 'ownership_conflict' || res.error.code === 'unsupported'
-          ? '流量旁路暂不可接管，原请求不受影响。'
+          ? '暂时无法记录请求，你的请求照常发送。'
           : formatError(res.error),
       );
     }
@@ -107,20 +107,20 @@ export function TelemetryTab(props: TelemetryTabProps) {
 
   return (
     <>
-      {/* 1. 只读生成遥测与 Prompt 分桶归因 */}
-      <section class="lb-card" aria-label="生成遥测与 Prompt 分桶归因">
+      {/* 1. 生成速度与提示词组成 */}
+      <section class="lb-card" aria-label="生成速度与提示词组成">
         <div class="lb-switch-row">
           <div>
-            <h2 class="lb-card-title">只读生成与 Prompt 遥测（本页内存）</h2>
+            <h2 class="lb-card-title">生成速度与提示词组成</h2>
             <p class="lb-card-desc">
-              仅订阅宿主原生只读事件，不发模拟请求、不执行宏、不保存 Prompt 原文。默认关闭，关闭即清空本组记录。
+              只在旁边查看，不会额外发请求，也不保存聊天或提示词原文。默认关闭，关闭即清空本组记录。
             </p>
           </div>
           <button
             type="button"
             class="lb-switch"
             role="switch"
-            aria-label="启用生成与 Prompt 遥测"
+            aria-label="开启生成速度与提示词统计"
             aria-checked={state.enabled}
             onClick={toggleTelemetry}
           >
@@ -136,7 +136,7 @@ export function TelemetryTab(props: TelemetryTabProps) {
           </span>
           {state.active ? (
             <span class="lb-badge lb-num" data-tone="warn" role="status">
-              生成中 #{state.active.id} · TTFT {formatMs(state.active.ttftMs)}
+              生成中 #{state.active.id} · 首字等待 {formatMs(state.active.ttftMs)}
             </span>
           ) : null}
           <button
@@ -145,7 +145,7 @@ export function TelemetryTab(props: TelemetryTabProps) {
             disabled={state.rounds.length === 0 && state.traffic.length === 0 && !state.active}
             onClick={handleClear}
           >
-            清空全部记录
+            清空记录
           </button>
         </div>
 
@@ -159,19 +159,19 @@ export function TelemetryTab(props: TelemetryTabProps) {
           <>
             <div class="lb-metrics">
               <div class="lb-metric">
-                <span class="lb-metric-label">首字延迟 (TTFT)</span>
+                <span class="lb-metric-label">首字等待时间</span>
                 <span class="lb-metric-val lb-num">{formatMs(selectedRound.ttftMs)}</span>
                 <span class="lb-metric-sub lb-num">
                   总耗时 {formatMs(selectedRound.durationMs)} · #{selectedRound.id}
                 </span>
               </div>
               <div class="lb-metric">
-                <span class="lb-metric-label">估算吞吐（整轮耗时口径）</span>
+                <span class="lb-metric-label">生成速度（估算）</span>
                 <span class="lb-metric-val lb-num">
-                  {formatRate(selectedRound.estimatedTokensPerSecond, '估 tok/s')}
+                  {formatRate(selectedRound.estimatedTokensPerSecond, 'Token/秒（估算）')}
                 </span>
                 <span class="lb-metric-sub lb-num">
-                  {formatRate(selectedRound.charsPerSecond, '字/s')} ·{' '}
+                  {formatRate(selectedRound.charsPerSecond, '字/秒')} ·{' '}
                   {selectedRound.chars !== null ? `${selectedRound.chars} 字符` : '字符未知'}
                 </span>
               </div>
@@ -180,29 +180,29 @@ export function TelemetryTab(props: TelemetryTabProps) {
             <div class="lb-card-head" style={{ marginTop: '4px' }}>
               <div>
                 <h3 class="lb-card-title" style={{ fontSize: '13.5px' }}>
-                  Prompt 分桶估算与同聊上轮 Diff（{formatPromptSource(selectedRound.source)}）
+                  提示词组成估算与上轮变化（{formatPromptSource(selectedRound.source)}）
                 </h3>
                 <p class="lb-card-desc">
-                  本地按 UTF-16 字符÷2 向上取整估算，usage 恒为空，不代表模型真实计费或服务端分词结果。
+                  这是本地粗略估算，不代表实际计费或服务端真实分词结果。
                 </p>
               </div>
               {selectedRound.total ? (
                 <span class="lb-badge lb-num" data-tone="accent">
-                  总计约 {selectedRound.total.estimatedTokens} 估 tok（{selectedRound.total.chars} 字符）
+                  总计约 {selectedRound.total.estimatedTokens} Token（估算，{selectedRound.total.chars} 字符）
                 </span>
               ) : (
-                <span class="lb-badge">本次未捕获 Prompt</span>
+                <span class="lb-badge">本次未收到提示词信息</span>
               )}
             </div>
 
             {selectedRound.partial ? (
               <div class="lb-banner" data-tone="warn">
-                仅可识别部分，系统内容可能混合角色和世界书。
+                只识别了一部分，系统提示里可能混有角色卡和世界书内容。
               </div>
             ) : null}
 
             {selectedRound.buckets ? (
-              <div class="lb-list" role="list" aria-label="Prompt 分桶明细">
+              <div class="lb-list" role="list" aria-label="提示词组成明细">
                 {BUCKET_ORDER.map((bucket) => {
                   const m = selectedRound.buckets![bucket];
                   const d = selectedRound.diff ? selectedRound.diff[bucket] : null;
@@ -212,13 +212,13 @@ export function TelemetryTab(props: TelemetryTabProps) {
                         <div class="lb-row-top">
                           <span class="lb-row-name">{formatPromptBucket(bucket)}</span>
                           {bucket === 'residual' ? (
-                            <span class="lb-badge">总量减其余五桶（可负）</span>
+                            <span class="lb-badge">总量减其余五项（可为负）</span>
                           ) : null}
                         </div>
                       </div>
                       <div class="lb-row-actions">
                         <span class="lb-badge lb-num">
-                          {m.chars} 字符 · 约 {m.estimatedTokens} 估 tok
+                          {m.chars} 字符 · 约 {m.estimatedTokens} Token（估算）
                         </span>
                         <span
                           class="lb-badge lb-num"
@@ -232,7 +232,7 @@ export function TelemetryTab(props: TelemetryTabProps) {
                                   : undefined
                           }
                         >
-                          {d ? `Diff ${formatDelta(d.estimatedTokens)} 估 tok` : 'Diff —'}
+                          {d ? `比上次 ${formatDelta(d.estimatedTokens)}` : '比上次 —'}
                         </span>
                       </div>
                     </div>
@@ -240,7 +240,7 @@ export function TelemetryTab(props: TelemetryTabProps) {
                 })}
               </div>
             ) : (
-              <div class="lb-empty">本轮未捕获到可归因的 Prompt 分桶事件（Diff：—）。</div>
+              <div class="lb-empty">本轮未收到可拆分的提示词信息（比上次：—）。</div>
             )}
 
             {state.rounds.length > 1 ? (
@@ -297,20 +297,20 @@ export function TelemetryTab(props: TelemetryTabProps) {
         )}
       </section>
 
-      {/* 2. 可选按需流量元数据透视（FetchPipeline） */}
-      <section class="lb-card" aria-label="按需流量元数据透视">
+      {/* 2. 请求记录（默认关闭） */}
+      <section class="lb-card" aria-label="请求记录">
         <div class="lb-switch-row">
           <div>
-            <h2 class="lb-card-title">按需流量元数据透视（FetchPipeline）</h2>
+            <h2 class="lb-card-title">请求记录（默认关闭）</h2>
             <p class="lb-card-desc">
-              默认关闭且零触碰 window.fetch。开启后仅记录顶层页脱敏元数据（剥离域名/凭据/查询串，最多 50 条），不读请求头、不复制响应体、不承诺抓全或精确流量。
+              关闭时完全不碰网络请求；开启后只记请求地址、耗时和大小（最多 50 条），不记内容和密钥，不承诺抓全或精确流量。
             </p>
           </div>
           <button
             type="button"
             class="lb-switch"
             role="switch"
-            aria-label="启用流量元数据透视"
+            aria-label="开启请求记录"
             aria-checked={state.trafficEnabled}
             onClick={toggleTraffic}
           >
@@ -321,9 +321,9 @@ export function TelemetryTab(props: TelemetryTabProps) {
         </div>
 
         <div class="lb-banner" data-tone="info">
-          <span class="lb-banner-title">外包退让与安全边界</span>
+          <span class="lb-banner-title">和其他插件一起用时</span>
           <span>
-            若开启后被其他插件再次外包 window.fetch，关闭本开关仅令轻舟内层失活直通，绝不强拔外层链；耗时计至响应返回（不含流式完整结束时间）。
+            如果其他插件也在记录请求，轻舟关闭时只停掉自己，不会影响它们；耗时只算到开始返回为止。
           </span>
         </div>
 
@@ -336,8 +336,8 @@ export function TelemetryTab(props: TelemetryTabProps) {
         {state.traffic.length === 0 ? (
           <div class="lb-empty">
             {state.trafficEnabled
-              ? '已开启流量元数据透视，等待同页 fetch 请求结算（单次最多并发观察 32 个，超时 120s 不记）。'
-              : '流量透视已关闭（window.fetch 保持零包装）。'}
+              ? '已开启请求记录，等待当前页面的请求完成。'
+              : '请求记录已关闭，当前完全不介入网络请求。'}
           </div>
         ) : (
           <div class="lb-list" role="list" aria-label="脱敏流量元数据列表">

@@ -185,7 +185,7 @@ export class PromptTelemetry {
     }
     return done;
   }
-  traffic(on: boolean) {
+  traffic(on: boolean, occupied?: (marked: boolean) => boolean) {
     if (typeof on !== 'boolean') return fail('telemetry', 'invalid_input');
     if (this.dead) return fail('telemetry', 'stale_expired');
     if (!!this.lease === on) return done;
@@ -193,8 +193,11 @@ export class PromptTelemetry {
       const lease = installTraffic((record: TrafficSample) => {
         if (this.lease === lease && !this.dead && this.live())
           this.publish({ traffic: [record, ...this.state.traffic.slice(0, 49)] });
-      });
-      if (!lease) return fail('telemetry', 'ownership_conflict');
+      }, occupied);
+      if (!lease) {
+        this.publish({ trafficEnabled: false, traffic: [] });
+        return fail('telemetry', 'ownership_conflict');
+      }
       this.lease = lease;
     } else {
       this.lease?.release();

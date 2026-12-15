@@ -21,6 +21,41 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 describe('v4 顶层流量旁路', () => {
+  it.each([true, false])('仅网络授权后核验原始标志，外包启用 %s，关闭立即丢弃证据', (enabled) => {
+    const f = fixture(),
+      next = vi.fn(),
+      name = 'third-party/renamed';
+    const wrapper = Object.assign(vi.fn(), {
+      [Symbol.for('norocos.st-traffic-inspector.fetch-wrapper')]: { original: next },
+    });
+    Object.defineProperty(window, 'fetch', { configurable: true, value: wrapper, writable: true });
+    f.ctx.extensionSettings = { st_traffic_inspector: { enabled } };
+    const c = f.create({
+      document,
+      host: {
+        ...f.host,
+        extensions: {
+          extensionNames: [name],
+          findExtension: () => ({ name, enabled: true }),
+          getExtensionManifest: () => ({
+            display_name: '请求透视镜 (Traffic Inspector)',
+            author: 'NorocosA',
+            version: '1.1.11',
+            js: 'index.js',
+          }),
+        },
+      },
+    });
+    clients.push(c);
+    const a = business(c);
+    expect(state(c).coexistence.blocked.traffic).toBeUndefined();
+    expect(a.setTrafficEnabled(true).ok).toBe(!enabled);
+    expect(state(c).coexistence.blocked.traffic).toBe(enabled ? 'traffic' : undefined);
+    a.setTrafficEnabled(false);
+    expect(state(c).coexistence.blocked.traffic).toBeUndefined();
+    expect(window.fetch).toBe(wrapper);
+    expect(next).not.toHaveBeenCalled();
+  });
   it('关闭期间未读写 fetch，清空和销毁也无触碰', () => {
     const actual = window.fetch,
       get = vi.fn(() => actual),

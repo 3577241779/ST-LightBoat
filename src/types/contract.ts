@@ -11,7 +11,7 @@ export type {
   NextPreferences,
 } from './perfPorts';
 /**
- * 轻舟 (ST-LightBoat) v0.3 — Headless 核心与 UI 强类型契约（K1–K8 + 终审边界补充）
+ * 轻舟 (ST-LightBoat) v0.5.0 — Headless 核心与 UI 强类型契约（K1–K8 + 终审边界补充）
  *
  * 铁律：
  * 1. 本文件只定义纯类型、共享常量边界与公开/受控内部接口，不包含任何运行期副作用代码。
@@ -28,7 +28,7 @@ export type {
 export const LIGHTBOAT_META = Object.freeze({
   displayName: '轻舟',
   extensionName: 'ST-LightBoat',
-  version: '0.2.0-rc',
+  version: '0.5.0',
   schemaVersion: 1,
   prefix: 'st-lightboat',
   settingsKey: 'st_lightboat',
@@ -133,7 +133,14 @@ export type LightBoatErrorCode =
   | 'unknown_error';
 
 export type LightBoatErrorScope =
-  'runtime' | 'account' | 'config' | 'fluidity' | 'context' | 'typography' | 'cleaner' | 'telemetry';
+  | 'runtime'
+  | 'account'
+  | 'config'
+  | 'fluidity'
+  | 'context'
+  | 'typography'
+  | 'cleaner'
+  | 'telemetry';
 
 /** 严禁在 message 或任何字段中携带聊天全文、Storage 键值原文或字体二进制（K7） */
 export interface LightBoatError {
@@ -145,7 +152,8 @@ export interface LightBoatError {
 }
 
 export type ActionResult<T = void> =
-  { readonly ok: true; readonly data: T } | { readonly ok: false; readonly error: LightBoatError };
+  | { readonly ok: true; readonly data: T }
+  | { readonly ok: false; readonly error: LightBoatError };
 
 // ============================================================================
 // 3. 生命周期、账户与会话身份（K2）
@@ -654,7 +662,46 @@ export interface StorageCheckupState {
 // 9. 根状态快照与能力分支动作契约（K1 / K8）
 // ============================================================================
 
+import type { AvatarPolicy, SavedReading } from '../kernel/profileV3';
+import type { ProfilePersistence } from '../core/profileService';
+import type { AvatarState } from '../adapters/st/avatarTemplate';
+import type { OverviewState } from '../engines/diagnostics/overview';
+import type { CoexistenceState } from '../adapters/st/coexistence';
+export type { CoexistenceState, OverviewState };
+export type { OverviewMetric, Prescription, Recommendation } from '../engines/diagnostics/overview';
+export type { PeerId, PeerEvidence, PeerCapability } from '../adapters/st/coexistence';
+export type TrialCapability = 'fluidity' | 'streamGuard' | 'coverCards' | 'foldCode';
+export interface TrialState {
+  readonly phase: 'idle' | 'trying' | 'keeping';
+  readonly offered: boolean;
+  readonly requested: boolean;
+  readonly effective: boolean;
+  readonly processedCount: number;
+  readonly reason:
+    | 'benchmark_failed'
+    | 'peer_active'
+    | 'off'
+    | 'active'
+    | 'pending'
+    | import('./perfPorts').ModuleReason;
+}
+export type { AvatarPolicy, SavedReading, AvatarState, ProfilePersistence };
+export interface ProfileStatus {
+  readonly installation: 'unknown' | 'existing' | 'unconfirmed';
+  readonly persistence: ProfilePersistence;
+  readonly revision: number | null;
+  readonly avatarPolicy: AvatarPolicy;
+  readonly defaultsRevision: number;
+  readonly onboardingVersion: number;
+  readonly missingFont: boolean;
+  readonly reading: SavedReading;
+  readonly avatar: AvatarState;
+}
 export interface BusinessState {
+  readonly profileStatus: ProfileStatus;
+  readonly overview: OverviewState;
+  readonly coexistence: CoexistenceState;
+  readonly trials: Readonly<Record<TrialCapability, TrialState>>;
   readonly revision: StateRevision;
   readonly instanceGeneration: InstanceGeneration;
   readonly mode: 'normal';
@@ -684,8 +731,19 @@ export interface SafeModeRecoveryActions {
  * - Tab 2 不接受裸起止索引、命令字符串或布尔确认，仅接受不透明 confirmationToken。
  */
 export interface LightBoatBusinessActions
-  extends PerfActions, ArchiveActions, CleanupActions, TelemetryActions {
+  extends PerfActions,
+    ArchiveActions,
+    CleanupActions,
+    TelemetryActions {
   readonly kind: 'business';
+  retryProfileSave(): Promise<ActionResult>;
+  setAvatarPolicy(value: AvatarPolicy): Promise<ActionResult>;
+  disableFirstRunDefaults(): Promise<ActionResult>;
+  refreshOverview(): Promise<ActionResult>;
+  cancelOverview(): void;
+  startTrial(capability: TrialCapability): Promise<ActionResult>;
+  revertTrial(capability: TrialCapability): Promise<ActionResult>;
+  keepTrial(capability: TrialCapability): Promise<ActionResult>;
 
   // --- 全局与安全直通 ---
   setPersistedSafeMode(enabled: boolean): Promise<ActionResult>;
